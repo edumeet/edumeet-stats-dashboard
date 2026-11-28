@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guarded } from '@/lib/auth/guard';
 import { keySegments } from '@/lib/keys';
-import { BASE_PATH } from '@/lib/basePath';
-import { objectExists, presignGet, storageConfig } from '@/lib/s3';
+import { clientStreamKey, clientStreamPath, objectExists, presignGet, storageConfig } from '@/lib/s3';
 
 /**
  * Never prerendered.
@@ -14,14 +13,29 @@ import { objectExists, presignGet, storageConfig } from '@/lib/s3';
  */
 export const dynamic = 'force-dynamic';
 
-// GET /api/:roomId/:callId/:clientId
-// Returns where the browser fetches the .jsonl from: a short-lived presigned URL
-// straight to storage, or this server's own samples route.
-//
-// A signed URL is a permission to read that works without a session until it
-// expires. So it is made only for a signed-in caller, and only for the sample
-// file of a client that exists: three plain segments and a fixed extension,
-// never a key taken from the request as it came.
+/**
+ * GET /api/:roomId/:callId/:clientId
+ *
+ * Where to fetch this client's `.jsonl` from. Two answers, one shape:
+ *
+ *   presigned (default)        a short-lived URL straight to storage. The bytes
+ *                              never pass through this server, which is why it
+ *                              is the default — but the *browser* has to be able
+ *                              to resolve the storage host (S3_PUBLIC_ENDPOINT).
+ *   S3_PROXY_STREAMS=true      a same-origin path to the `raw` route beside this
+ *                              one. This server reads storage and pipes it, so
+ *                              storage needs no public name at all.
+ *
+ * Both come back as `signedUrl`, and the caller just fetches it — a relative URL
+ * resolves against the page's origin, so nothing downstream has to know which
+ * mode is on. The field name is now a slight lie in proxy mode; renaming it is a
+ * breaking change to a response shape for no behavioural gain.
+ *
+ * A signed URL is a permission to read that works without a session until it
+ * expires. So it is made only for a signed-in caller, and only for the sample
+ * file of a client that exists: three plain segments and a fixed extension,
+ * never a key taken from the request as it came.
+ */
 export const GET = guarded(async (
   _req: Request,
   { params }: { params: Promise<{ roomId: string; callId: string; clientId: string }> },
@@ -31,14 +45,19 @@ export const GET = guarded(async (
   if (!segments) return NextResponse.json({ stats: [] }, { status: 400 });
   const [roomId, callId, clientId] = segments;
   try {
-    const key = `${roomId}/${callId}/${clientId}.jsonl`;
+    const key = clientStreamKey(roomId, callId, clientId);
+
+    if (!key) return NextResponse.json({ stats: [] }, { status: 400 });
+
     if (!(await objectExists(key))) return NextResponse.json({ stats: [] }, { status: 404 });
-    // With S3_SAMPLES_VIA=server the browser reads the file from this server,
-    // with its session, and storage does not have to be reachable from it.
-    const signedUrl =
-      storageConfig().samplesVia === 'server'
-        ? `${BASE_PATH}/api/${[roomId, callId, clientId].map(encodeURIComponent).join('/')}/samples`
-        : await presignGet(key);
+
+    if (storageConfig().proxyStreams) {
+      return NextResponse.json({
+        stats: [{ id: clientId, signedUrl: clientStreamPath(roomId, callId, clientId) }],
+      });
+    }
+
+    const signedUrl = await presignGet(key);
     return NextResponse.json({ stats: [{ id: clientId, signedUrl }] });
   } catch (err) {
     console.error('[api/clientId]', err);
