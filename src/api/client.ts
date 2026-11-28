@@ -1,4 +1,5 @@
 import { BASE_PATH, withoutBasePath } from '../lib/basePath.ts';
+import { streamUrl } from './streamUrl.ts';
 import type { RoomListResponse, CallListResponse, ClientsResponse, ClientStatsResponse, CallSummaryResponse, RouterSampleResponse, CallObjectResponse } from './types.ts';
 
 // Where the app's own routes are: its sub-path on the same origin, which is
@@ -79,9 +80,12 @@ export async function fetchClientStats(roomId: string, callId: string, clientId:
   return res.json();
 }
 
+/** Where a `signedUrl` from the API is fetched from: see `streamUrl`. */
+export const resolveStreamUrl = (url: string): string => streamUrl(url, BASE_URL);
+
 export async function fetchSignedUrl(url: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const res = await fetch(url, { signal });
+    const res = await fetch(resolveStreamUrl(url), { signal });
     if (!res.ok) return null;
     return res.text();
   } catch (err) {

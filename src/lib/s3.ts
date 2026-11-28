@@ -1,5 +1,6 @@
 import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { createFolderLister, type ListedPage } from './listing.ts';
+import { BASE_PATH } from './basePath.ts';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
@@ -360,9 +361,18 @@ export function clientStreamKey(roomId: string, callId: string, clientId: string
  * Relative on purpose: the page's own origin is the one host a visitor is known
  * to reach, and keeping the fetch there is what lets storage have no public name
  * at all. Every segment is encoded, so an id cannot inject a path.
+ *
+ * With the sub-path the build is served under in front: the browser resolves a
+ * path that starts with `/` from the root of the host, and under `/stats` the
+ * route is at `/stats/api/…`, not at `/api/…`.
  */
-export function clientStreamPath(roomId: string, callId: string, clientId: string): string {
-  return `/api/${[roomId, callId, clientId].map(encodeURIComponent).join('/')}/raw`;
+export function clientStreamPath(
+  roomId: string,
+  callId: string,
+  clientId: string,
+  basePath: string = BASE_PATH,
+): string {
+  return `${basePath}/api/${[roomId, callId, clientId].map(encodeURIComponent).join('/')}/raw`;
 }
 
 /** One object, as a stream this server can pipe straight to a response. */
