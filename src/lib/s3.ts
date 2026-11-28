@@ -149,9 +149,13 @@ export function storageConfigReport(config = storageConfig()): StorageConfigRepo
     problems.push(`S3_ENDPOINT must start with http:// or https:// (got "${config.endpoint}")`);
   }
   if (config.publicEndpoint && !/^https?:\/\//.test(config.publicEndpoint)) {
-    problems.push(
-      `S3_PUBLIC_ENDPOINT must start with http:// or https:// (got "${config.publicEndpoint}")`,
-    );
+    const message = `S3_PUBLIC_ENDPOINT must start with http:// or https:// (got "${config.publicEndpoint}")`;
+
+    // Fatal only where the value is used. With S3_PROXY_STREAMS on nothing is
+    // signed against it, so a leftover value must not fail the healthcheck of a
+    // deployment that is serving — but it will bite when the flag is turned off.
+    if (config.proxyStreams) warnings.push(`${message} — unused while S3_PROXY_STREAMS is on`);
+    else problems.push(message);
   }
 
   if (!config.hasCredentials) {
@@ -365,6 +369,24 @@ export async function getObjectStream(key: string): Promise<ObjectStream> {
     lastModified: res.LastModified,
     etag: res.ETag,
   };
+}
+
+/**
+ * Did storage say "there is no such object", as opposed to failing to answer?
+ *
+ * The distinction a caller owes its reader: a client that never sent a sample
+ * has no object, and that is a 404. Rejected credentials, a denied read or an
+ * unreachable endpoint are faults of the deployment, and reporting those as
+ * "not found" makes an outage look like an empty call.
+ */
+export function isMissingObject(err: unknown): boolean {
+  const { name, $metadata } = (err ?? {}) as { name?: string; $metadata?: { httpStatusCode?: number } };
+
+  if (name === 'NoSuchKey' || name === 'NotFound') return true;
+
+  // Some gateways set only the status. A missing *bucket* is also a 404, and is
+  // a misconfiguration rather than an absent client.
+  return $metadata?.httpStatusCode === 404 && name !== 'NoSuchBucket';
 }
 
 /**

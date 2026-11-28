@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import {
   clientStreamKey,
   clientStreamPath,
+  isMissingObject,
   isPlainKeySegment,
   presignGet,
   storageConfig,
@@ -170,6 +171,34 @@ await check('a traversing or malformed segment yields no key at all', () => {
   // route returns 400 before it asks storage anything.
   assert.equal(clientStreamKey('the-leaky-cauldron', 'call-1', 'client-1'), 'the-leaky-cauldron/call-1/client-1.jsonl');
   assert.ok(isPlainKeySegment('a.b-c_1'));
+});
+
+console.log('\nmissing data and failing storage are different answers');
+
+await check('only "no such object" is a 404; every other failure is storage failing', () => {
+  // What the raw route answers 404 for. S3 names it NoSuchKey on a GET and
+  // NotFound on a HEAD; some gateways only set the status.
+  assert.ok(isMissingObject({ name: 'NoSuchKey' }));
+  assert.ok(isMissingObject({ name: 'NotFound' }));
+  assert.ok(isMissingObject({ name: 'UnknownError', $metadata: { httpStatusCode: 404 } }));
+
+  // What it must not: with these the object may well exist, and "not found"
+  // would make an outage or a wrong key look like a client without samples.
+  const failures: unknown[] = [
+    { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } },
+    { name: 'InvalidAccessKeyId', $metadata: { httpStatusCode: 403 } },
+    { name: 'SignatureDoesNotMatch', $metadata: { httpStatusCode: 403 } },
+    { name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } },
+    { name: 'ServiceUnavailable', $metadata: { httpStatusCode: 503 } },
+    Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9000'), { code: 'ECONNREFUSED' }),
+    new Error('object has no body [key: room/call/client.jsonl]'),
+    undefined,
+    null,
+  ];
+
+  for (const failure of failures) {
+    assert.equal(isMissingObject(failure), false, JSON.stringify(failure) ?? String(failure));
+  }
 });
 
 console.log(`\n${passed} checks passed`);

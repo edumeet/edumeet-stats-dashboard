@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { clientStreamKey, getObjectStream, storageConfig } from '@/lib/s3';
+import { clientStreamKey, getObjectStream, isMissingObject, storageConfig } from '@/lib/s3';
 
 /**
  * Never prerendered.
@@ -63,14 +63,17 @@ export async function GET(
     });
   } catch (err) {
     // A 404 is an ordinary state here — a client that never sent a sample has no
-    // object — so it is not logged. Anything else is worth a line, with the
-    // resolved prefix, since a permission error looks identical from the browser.
-    const name = (err as { name?: string })?.name;
-
-    if (name !== 'NoSuchKey' && name !== 'NotFound') {
-      console.error('[api/clientId/raw] %s (prefix %s):', key, storageConfig().prefix || '(root)', err);
+    // object — so it is not logged, and it is the only thing answered as 404.
+    if (isMissingObject(err)) {
+      return NextResponse.json({ success: false, error: 'Not found.' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: false, error: 'Not found.' }, { status: 404 });
+    // Anything else is storage failing, not data missing: credentials, a denied
+    // read, an endpoint that is down. Worth a line, with the resolved prefix, and
+    // a 502 so the browser — and whoever reads its network tab — can tell an
+    // outage from an empty client.
+    console.error('[api/clientId/raw] %s (prefix %s):', key, storageConfig().prefix || '(root)', err);
+
+    return NextResponse.json({ success: false, error: 'Storage did not answer.' }, { status: 502 });
   }
 }
