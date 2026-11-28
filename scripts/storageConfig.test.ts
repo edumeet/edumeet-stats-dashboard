@@ -40,6 +40,7 @@ const S3_KEYS = [
   'S3_SECRET_ACCESS_KEY',
   'S3_FORCE_PATH_STYLE',
   'S3_PRESIGN_TTL',
+  'S3_PROXY_STREAMS',
 ];
 
 /** Run `fn` with exactly this environment for the S3 settings. */
@@ -127,6 +128,23 @@ check('an endpoint without a scheme is fatal, and says what it got', () => {
   assert.equal(problems.length, 1);
   assert.match(problems[0], /S3_ENDPOINT/);
   assert.match(problems[0], /minio:9000/);
+});
+
+check('a malformed public endpoint is fatal only where it is used', () => {
+  // Presigning signs against it, so there it breaks every client page.
+  const presigned = withEnv({ S3_BUCKET: 'b', S3_PUBLIC_ENDPOINT: 'minio:9000' }, storageConfigReport);
+  assert.equal(presigned.problems.length, 1);
+  assert.match(presigned.problems[0], /S3_PUBLIC_ENDPOINT/);
+
+  // With S3_PROXY_STREAMS on it is ignored. A leftover value failing the
+  // healthcheck would restart a container that is serving — so it is said, as a
+  // warning, and nothing more.
+  const proxied = withEnv(
+    { S3_BUCKET: 'b', S3_PUBLIC_ENDPOINT: 'minio:9000', S3_PROXY_STREAMS: 'true' },
+    storageConfigReport,
+  );
+  assert.deepEqual(proxied.problems, []);
+  assert.ok(proxied.warnings.some((w) => w.includes('S3_PUBLIC_ENDPOINT') && w.includes('minio:9000')));
 });
 
 check('a bad public endpoint is caught too', () => {
