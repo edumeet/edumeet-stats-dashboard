@@ -380,6 +380,8 @@ export interface ObjectStream {
   body: ReadableStream<Uint8Array>;
   contentType?: string;
   contentLength?: number;
+  /** `gzip` for a client file the media node stored compressed (edumeet: `?compress=gzip`); the body is as stored. */
+  contentEncoding?: string;
   lastModified?: Date;
   etag?: string;
 }
@@ -408,6 +410,7 @@ export async function getObjectStream(key: string, abortSignal?: AbortSignal): P
     body: res.Body.transformToWebStream(),
     contentType: res.ContentType,
     contentLength: res.ContentLength,
+    contentEncoding: res.ContentEncoding,
     lastModified: res.LastModified,
     etag: res.ETag,
   };
