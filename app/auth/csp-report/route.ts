@@ -28,6 +28,25 @@ function where(value: unknown): string {
   }
 }
 
+/** The body as text, or `null` once it passes `max` bytes; the rest is not read. */
+async function readAtMost(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /** One field for the log: printable, short. */
 const plain = (value: unknown, max: number): string => String(value ?? '-').replace(/[^\x20-\x7e]/g, '').slice(0, max);
 
@@ -35,8 +54,9 @@ export async function POST(request: Request) {
   // Refused by its stated size before anything is read.
   const length = Number(request.headers.get('content-length') ?? '0');
   if (!Number.isFinite(length) || length > MAX_BODY) return new Response(null, { status: 413 });
-  const text = await request.text();
-  if (text.length > MAX_BODY) return new Response(null, { status: 413 });
+  // And by what arrives, for a sender that states no length: read up to the bound only.
+  const text = await readAtMost(request, MAX_BODY);
+  if (text === null) return new Response(null, { status: 413 });
 
   const now = Date.now();
   if (now - windowStart > 60_000) {
