@@ -52,7 +52,7 @@ export function signinPage({ basePath, returnTo, auto, nonce }: SigninPageOption
 </head>
 <body><main>
 <h1>Call quality dashboard</h1>
-<p id="message" role="status" aria-live="polite">Sign in with your eduMEET account. Tenant administrators see the calls of their own sites.</p>
+<p id="message" role="status" aria-live="polite">Sign in with your eduMEET account. Tenant administrators see the calls of their own sites, room owners those of their own rooms.</p>
 <p><button id="go" type="button">Sign in</button> <a id="home" href="/" hidden>Open eduMEET</a></p>
 </main>
 <script nonce="${escapeHtml(nonce)}">
@@ -64,7 +64,7 @@ export function signinPage({ basePath, returnTo, auto, nonce }: SigninPageOption
   var texts = {
     working: 'Signing in…',
     missing: 'You are not signed in to eduMEET on this site, or your sign-in has expired. Sign in to eduMEET here first, then come back.',
-    forbidden: 'Your eduMEET account may not see the calls of this site. Super administrators may, and tenant administrators and owners for the sites of their own tenant.',
+    forbidden: 'Your eduMEET account may not see the calls of this site. Super administrators may; tenant administrators and owners for the sites of their own tenant; and room owners for their own rooms on those sites.',
     failed: 'The dashboard could not reach eduMEET\\u2019s management server. Try again in a moment.'
   };
   function show(kind) {

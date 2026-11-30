@@ -30,7 +30,7 @@
  */
 
 import type { ManagementSettings } from '../lib/auth/config.ts';
-import { readCookie, readManagementSessionToken, type ManagementSession } from '../lib/auth/session.ts';
+import { readCookie, readManagementSessionToken, type ManagementSession, type OwnedRoom } from '../lib/auth/session.ts';
 
 // ── The host a request is for ───────────────────────────────────────────────
 
@@ -157,7 +157,7 @@ export interface TenantHost {
 
 export type Access =
   | { allowed: true; name: string }
-  | { allowed: false; reason: 'not-admin' | 'other-tenant' | 'not-the-user' };
+  | { allowed: false; reason: 'not-admin' | 'other-tenant' | 'not-the-user' | 'no-rooms' };
 
 const isSuperAdmin = (roles: unknown): boolean => Array.isArray(roles) && roles.includes('super-admin');
 
@@ -172,27 +172,131 @@ export const needsTenantHosts = (user: ManagementUser): boolean => !isSuperAdmin
 export function decideAccess(sub: string, user: ManagementUser, hostname: string, hosts: TenantHost[]): Access {
   if (String(user.id) !== sub) return { allowed: false, reason: 'not-the-user' };
 
-  const name =
-    (typeof user.name === 'string' && user.name.trim()) ||
-    (typeof user.email === 'string' && user.email) ||
-    `user ${sub}`;
+  const name = displayNameOf(sub, user);
 
   if (isSuperAdmin(user.roles)) return { allowed: true, name };
 
   if (user.tenantAdmin !== true && user.tenantOwner !== true) return { allowed: false, reason: 'not-admin' };
 
+  if (tenantOf(user) === null) return { allowed: false, reason: 'not-admin' };
+
+  return isTenantHost(user, hostname, hosts) ? { allowed: true, name } : { allowed: false, reason: 'other-tenant' };
+}
+
+const displayNameOf = (sub: string, user: ManagementUser): string =>
+  (typeof user.name === 'string' && user.name.trim()) ||
+  (typeof user.email === 'string' && user.email) ||
+  `user ${sub}`;
+
+/** The user's tenant, or `null` for none (no tenant, or 0). */
+function tenantOf(user: ManagementUser): string | null {
   const tenant = user.tenantId;
-  if (tenant === null || tenant === undefined || String(tenant) === '' || String(tenant) === '0') {
-    return { allowed: false, reason: 'not-admin' };
+  if (tenant === null || tenant === undefined || String(tenant) === '' || String(tenant) === '0') return null;
+  return String(tenant);
+}
+
+/** Is `hostname` one of the user's tenant's host names, by the management server's rows? */
+export function isTenantHost(user: ManagementUser, hostname: string, hosts: TenantHost[]): boolean {
+  const tenant = tenantOf(user);
+  return (
+    tenant !== null &&
+    hosts.some(
+      (row) =>
+        typeof row.fqdn === 'string' &&
+        row.fqdn.trim().toLowerCase().replace(/\.$/, '') === hostname &&
+        String(row.tenantId) === tenant,
+    )
+  );
+}
+
+// ── Room owners ─────────────────────────────────────────────────────────────
+
+/** A room name as the media node files it: anything else is filed under `unknown-room`. */
+const ROOM_FOLDER = /^[A-Za-z0-9._-]{1,128}$/;
+/**
+ * Rooms one session carries. The list travels in the session cookie, which a
+ * browser drops without a word past 4 KB, so it is bounded by size: the names
+ * as the token holds them, at most this many characters, newest rooms first.
+ */
+export const MAX_ROOMS_CHARS = 2000;
+/** Rooms looked up at one sign-in, each a request to the management server. */
+const MAX_ROOM_LOOKUPS = 200;
+const OWNER_PAGES = 5;
+const PAGE = 100;
+
+export interface OwnedRoomsResult {
+  rooms: OwnedRoom[];
+  /** More rooms than one session carries: the newest are kept. */
+  cut: boolean;
+}
+
+/**
+ * The rooms this user owns in their own tenant, with when each was created.
+ *
+ * Read with the user's own token. The management server lets a user read
+ * other users' ownership rows too, so only rows naming this user count, and
+ * only rooms of the user's own tenant. A room's calls are read only from its
+ * creation on: a name can have been used before, by anybody, and those calls
+ * are not the owner's.
+ */
+export async function ownedRooms(
+  settings: ManagementSettings,
+  token: string,
+  sub: string,
+  user: ManagementUser,
+  fetcher: Fetch,
+): Promise<OwnedRoomsResult | 'unauthenticated' | 'unavailable'> {
+  const tenant = tenantOf(user);
+  if (tenant === null) return { rooms: [], cut: false };
+
+  const roomIds = new Set<string>();
+  for (let page = 0; page < OWNER_PAGES; page++) {
+    const res = await askManagement(settings, `roomOwners?userId=${sub}&$limit=${PAGE}&$skip=${page * PAGE}`, token, fetcher);
+    if (res.status === 401) return 'unauthenticated';
+    if (!res.ok) return 'unavailable';
+    const body = (await res.json()) as unknown;
+    const rows = (Array.isArray(body) ? body : (body as { data?: unknown })?.data) as Array<{ userId?: unknown; roomId?: unknown }> | undefined;
+    if (!Array.isArray(rows)) return 'unavailable';
+    for (const row of rows) if (String(row.userId) === sub && row.roomId !== undefined) roomIds.add(String(row.roomId));
+    if (rows.length < PAGE) break;
   }
 
-  const ours = hosts.some(
-    (row) =>
-      typeof row.fqdn === 'string' &&
-      row.fqdn.trim().toLowerCase().replace(/\.$/, '') === hostname &&
-      String(row.tenantId) === String(tenant),
-  );
-  return ours ? { allowed: true, name } : { allowed: false, reason: 'other-tenant' };
+  const ids = [...roomIds].filter((id) => /^\d{1,18}$/.test(id));
+  // The highest ids are the newest rooms.
+  ids.sort((a, b) => Number(b) - Number(a));
+  const lookups = ids.slice(0, MAX_ROOM_LOOKUPS);
+  const rooms: OwnedRoom[] = [];
+  let failed: 'unauthenticated' | 'unavailable' | undefined;
+  let next = 0;
+  const worker = async () => {
+    while (next < lookups.length && !failed) {
+      const id = lookups[next++];
+      const res = await askManagement(settings, `rooms/${id}`, token, fetcher);
+      if (res.status === 401) failed = 'unauthenticated';
+      else if (res.status === 403 || res.status === 404) continue;
+      else if (!res.ok) failed = 'unavailable';
+      if (failed) return;
+      const room = (await res.json()) as { name?: unknown; tenantId?: unknown; createdAt?: unknown };
+      const since = Number(room.createdAt);
+      if (String(room.tenantId) !== tenant) continue;
+      if (typeof room.name !== 'string' || !ROOM_FOLDER.test(room.name) || room.name === '.' || room.name === '..') continue;
+      if (!Number.isSafeInteger(since) || since <= 0) continue;
+      rooms.push({ name: room.name, since });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(5, lookups.length) }, worker));
+  if (failed) return failed;
+
+  rooms.sort((a, b) => b.since - a.since);
+  const kept: OwnedRoom[] = [];
+  let chars = 0;
+  for (const room of rooms) {
+    // As the token holds it: ["name",1796000000000],
+    chars += room.name.length + 20;
+    if (chars > MAX_ROOMS_CHARS) break;
+    kept.push(room);
+  }
+  return { rooms: kept, cut: kept.length < rooms.length || ids.length > lookups.length };
 }
 
 // ── The exchange ────────────────────────────────────────────────────────────
@@ -293,14 +397,32 @@ export async function exchangeToken(
     }
   }
 
-  const access = decideAccess(claims.sub, user, site.hostname, hosts);
-  if (!access.allowed) return { status: 'forbidden', reason: access.reason };
-
   const nowSeconds = Math.floor(now / 1000);
   const expiresAt = Math.min(nowSeconds + settings.sessionTtl, Math.floor(claims.exp));
+  const sessionSub = `management:${claims.sub}`;
+
+  const access = decideAccess(claims.sub, user, site.hostname, hosts);
+  if (access.allowed) {
+    return { status: 'ok', session: { sub: sessionSub, name: access.name, host: site.hostname, tier: 'full' }, expiresAt };
+  }
+
+  // Not an admin here. On a host name of their own tenant, the owner of rooms
+  // there sees those rooms' calls, with addresses masked and no device names.
+  if (access.reason !== 'not-admin' || !isTenantHost(user, site.hostname, hosts)) {
+    return { status: 'forbidden', reason: access.reason };
+  }
+  let owned: Awaited<ReturnType<typeof ownedRooms>>;
+  try {
+    owned = await ownedRooms(settings, token, claims.sub, user, fetcher);
+  } catch {
+    return { status: 'unavailable' };
+  }
+  if (owned === 'unauthenticated' || owned === 'unavailable') return { status: owned };
+  if (owned.rooms.length === 0) return { status: 'forbidden', reason: 'no-rooms' };
+  if (owned.cut) console.warn('[auth] %s owns more rooms than one session carries; the newest %d are in it', sessionSub, owned.rooms.length);
   return {
     status: 'ok',
-    session: { sub: `management:${claims.sub}`, name: access.name, host: site.hostname },
+    session: { sub: sessionSub, name: displayNameOf(claims.sub, user), host: site.hostname, tier: 'rooms', rooms: owned.rooms },
     expiresAt,
   };
 }

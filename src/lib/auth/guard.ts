@@ -2,6 +2,7 @@ import { readAuthConfig, type AuthConfig } from './config.ts';
 import { cookieNames, readCookie, readSessionToken, type ManagementSession, type Session } from './session.ts';
 import { managementSessionOf } from '../../edumeet/management.ts';
 import { runInFolder } from '../../edumeet/scope.ts';
+import { serveRoomOwner } from '../../edumeet/roomOwners.ts';
 
 /**
  * The second check, inside each API route.
@@ -53,9 +54,13 @@ export function guarded<Context>(
 
     // With the eduMEET sign-in the handler reads the folder of the session's
     // site and nothing else; storage refuses keys made outside this.
+    // A room owner's session reads their rooms only, redacted (src/edumeet/roomOwners.ts).
+    const session = caller.session;
     const response =
-      caller.config.mode === 'management' && caller.session && 'host' in caller.session
-        ? await runInFolder(caller.session.host, () => handler(request, context))
+      caller.config.mode === 'management' && session && 'host' in session
+        ? session.tier === 'rooms'
+          ? await serveRoomOwner(request, session, () => handler(request, context))
+          : await runInFolder(session.host, () => handler(request, context))
         : await handler(request, context);
     // What a signed-in user reads must not be kept by a shared cache and
     // handed to the next person.
