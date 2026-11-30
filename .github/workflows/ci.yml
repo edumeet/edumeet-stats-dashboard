@@ -33,5 +33,13 @@ jobs:
       - name: Test
         run: npm test
 
+      # The image of an installation under a sub-path runs the same suite with
+      # the sub-path set (Dockerfile). A check that only holds at the root would
+      # pass above and fail that build.
+      - name: Test under a sub-path
+        run: npm test
+        env:
+          NEXT_PUBLIC_BASE_PATH: /stats
+
       - name: Build
         run: npm run build

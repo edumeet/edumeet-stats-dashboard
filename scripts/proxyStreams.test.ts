@@ -76,7 +76,10 @@ async function locateUrl(roomId: string, callId: string, clientId: string): Prom
 
   if (!key) return undefined;
 
-  return storageConfig().proxyStreams ? clientStreamPath(roomId, callId, clientId) : presignGet(key);
+  // At the root, whatever sub-path the build under test has: the image is built
+  // with NEXT_PUBLIC_BASE_PATH set and runs this suite, and the checks below are
+  // about the mode and the ids. The sub-path has a check of its own.
+  return storageConfig().proxyStreams ? clientStreamPath(roomId, callId, clientId, '') : presignGet(key);
 }
 
 console.log('\nthe flag');
@@ -121,8 +124,8 @@ await check('proxying hands out a same-origin path, not a storage URL', async ()
 await check('every segment is encoded, so an id cannot inject a path', () => {
   // The refusal below is what a request with these ids actually gets; the
   // encoding matters for the ones that are legal but awkward.
-  assert.equal(clientStreamPath('room a', 'call-1', 'client?x=1'), '/api/room%20a/call-1/client%3Fx%3D1/raw');
-  assert.equal(clientStreamPath('a/b', 'c', 'd'), '/api/a%2Fb/c/d/raw');
+  assert.equal(clientStreamPath('room a', 'call-1', 'client?x=1', ''), '/api/room%20a/call-1/client%3Fx%3D1/raw');
+  assert.equal(clientStreamPath('a/b', 'c', 'd', ''), '/api/a%2Fb/c/d/raw');
 });
 
 await check('under a sub-path the path starts with it', () => {
