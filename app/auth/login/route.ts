@@ -24,6 +24,17 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const returnTo = safeReturnTo(params.get('returnTo'));
 
+  // The eduMEET sign-in has a page of its own; the browser's API calls still come here on a 401.
+  if (auth.mode === 'management') {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${auth.basePath}/auth/management?auto=1&returnTo=${encodeURIComponent(returnTo)}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
   try {
     const { url, attempt } = await beginLogin(auth, returnTo, { freshLogin: params.get('fresh') === '1' });
     const headers = new Headers({ Location: url.href, 'Cache-Control': 'no-store' });

@@ -58,7 +58,10 @@ export async function GET(request: Request) {
     warnings.push('AUTH_DISABLED=true: the dashboard is open to everybody who can reach it.');
   }
 
-  if (!mayRead(caller)) {
+  // With the eduMEET sign-in, the people signed in are tenant admins, not the
+  // installation's operators: the endpoint, the bucket and where the keys come
+  // from are not theirs to read, and the deep check is not theirs to run.
+  if (!mayRead(caller) || caller.config.mode === 'management') {
     return NextResponse.json(
       { status: problems.length === 0 ? 'ok' : 'misconfigured' },
       { status: problems.length === 0 ? 200 : 503, headers: { 'Cache-Control': 'no-store' } },

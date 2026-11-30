@@ -47,14 +47,46 @@ export interface AuthSettings {
   oidc: OidcSettings;
 }
 
+/**
+ * Sign-in with eduMEET's own accounts (`AUTH_MODE=management`).
+ *
+ * The dashboard is served on every host name of the installation (`/stats`
+ * next to the meetings), and a user who is signed in to eduMEET there has the
+ * management server's token in that site's storage. The sign-in page hands it
+ * to the dashboard, which asks the management server who it belongs to. See
+ * `src/edumeet/management.ts` for who gets in and what they see.
+ */
+export interface ManagementSettings {
+  mode: 'management';
+  /** The sub-path of this build: `/stats`, or `''` at the root. */
+  basePath: string;
+  /** Signs the session cookie. */
+  secret: string;
+  /** Lifetime of a session in seconds. Short, so that a role taken away takes effect soon. */
+  sessionTtl: number;
+  /** The management server as the dashboard reaches it, e.g. `http://edumeet-management-server:3030`. */
+  managementUrl: URL;
+}
+
 export type AuthConfig =
   | AuthSettings
+  | ManagementSettings
   | { mode: 'disabled' }
   | { mode: 'misconfigured'; problems: string[] };
 
 type Env = Record<string, string | undefined>;
 
 const DEFAULT_SESSION_TTL = 8 * 60 * 60;
+const DEFAULT_MANAGEMENT_SESSION_TTL = 15 * 60;
+
+const isDisabled = (env: Env): boolean => (env.AUTH_DISABLED ?? '').trim().toLowerCase() === 'true';
+
+/**
+ * Is the eduMEET sign-in chosen? Then every storage key is limited to the
+ * folder of the signed-in user's site, and a key without one is an error.
+ */
+export const isManagementMode = (env: Env = process.env): boolean =>
+  !isDisabled(env) && (env.AUTH_MODE ?? '').trim().toLowerCase() === 'management';
 const MIN_SECRET_LENGTH = 32;
 
 const isLoopback = (hostname: string): boolean =>
@@ -81,7 +113,10 @@ function parseUrl(raw: string, name: string, problems: string[]): URL | undefine
 }
 
 export function readAuthConfig(env: Env = process.env, buildBasePath: string = BASE_PATH): AuthConfig {
-  if ((env.AUTH_DISABLED ?? '').trim().toLowerCase() === 'true') return { mode: 'disabled' };
+  if (isDisabled(env)) return { mode: 'disabled' };
+
+  const mode = (env.AUTH_MODE ?? '').trim().toLowerCase();
+  if (mode === 'management') return readManagementConfig(env, buildBasePath);
 
   const problems: string[] = [];
   const value = (name: string): string => (env[name] ?? '').trim();
@@ -90,6 +125,10 @@ export function readAuthConfig(env: Env = process.env, buildBasePath: string = B
     if (!v) problems.push(`${name} is not set`);
     return v;
   };
+
+  if (mode !== '' && mode !== 'oidc') problems.push('AUTH_MODE must be oidc or management');
+  // Two sign-ins configured is one too many: which one was meant cannot be guessed.
+  if (value('MGMT_URL')) problems.push('MGMT_URL is for AUTH_MODE=management; remove it or set AUTH_MODE');
 
   const rawPublicUrl = required('AUTH_PUBLIC_URL');
   const publicUrl = rawPublicUrl ? parseUrl(rawPublicUrl, 'AUTH_PUBLIC_URL', problems) : undefined;
@@ -146,6 +185,51 @@ export function readAuthConfig(env: Env = process.env, buildBasePath: string = B
       rule: { claim, values },
     },
   };
+}
+
+function readManagementConfig(env: Env, buildBasePath: string): AuthConfig {
+  const problems: string[] = [];
+  const value = (name: string): string => (env[name] ?? '').trim();
+
+  const secret = value('AUTH_SECRET');
+  if (!secret) problems.push('AUTH_SECRET is not set');
+  else if (secret.length < MIN_SECRET_LENGTH) problems.push(`AUTH_SECRET must have at least ${MIN_SECRET_LENGTH} characters`);
+
+  // Reached over the installation's internal network, where plain http is usual,
+  // so http is accepted for any host here. The token travels to it.
+  let managementUrl: URL | undefined;
+  const rawUrl = value('MGMT_URL');
+  if (!rawUrl) {
+    problems.push('MGMT_URL is not set');
+  } else {
+    try {
+      managementUrl = new URL(rawUrl);
+      if (managementUrl.protocol !== 'https:' && managementUrl.protocol !== 'http:') {
+        problems.push('MGMT_URL must start with http:// or https://');
+      } else if (managementUrl.search || managementUrl.hash || managementUrl.username || managementUrl.password) {
+        problems.push('MGMT_URL must not carry a query, a fragment or credentials');
+      }
+    } catch {
+      problems.push('MGMT_URL is not a URL');
+    }
+  }
+
+  // The settings of the other sign-in. Left in place they would suggest that a
+  // provider or one public address still matters, and neither does here.
+  for (const name of ['AUTH_PUBLIC_URL', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES']) {
+    if (value(name)) problems.push(`${name} is for the OIDC sign-in; remove it with AUTH_MODE=management`);
+  }
+
+  let sessionTtl = DEFAULT_MANAGEMENT_SESSION_TTL;
+  const rawTtl = value('AUTH_SESSION_TTL');
+  if (rawTtl) {
+    const parsed = Number(rawTtl);
+    if (Number.isInteger(parsed) && parsed >= 60 && parsed <= 8 * 60 * 60) sessionTtl = parsed;
+    else problems.push('AUTH_SESSION_TTL must be a whole number of seconds from 60 to 28800 with AUTH_MODE=management');
+  }
+
+  if (problems.length > 0 || !managementUrl) return { mode: 'misconfigured', problems };
+  return { mode: 'management', basePath: buildBasePath, secret, sessionTtl, managementUrl };
 }
 
 /** `https://host/stats` + `/auth/login` -> `https://host/stats/auth/login`. */
