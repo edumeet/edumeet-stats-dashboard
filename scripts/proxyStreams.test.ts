@@ -30,6 +30,7 @@ import {
   presignGet,
   storageConfig,
 } from '../src/lib/s3.ts';
+import { streamUrl } from '../src/api/streamUrl.ts';
 
 let passed = 0;
 function check(name: string, fn: () => Promise<void> | void) {
@@ -122,6 +123,30 @@ await check('every segment is encoded, so an id cannot inject a path', () => {
   // encoding matters for the ones that are legal but awkward.
   assert.equal(clientStreamPath('room a', 'call-1', 'client?x=1'), '/api/room%20a/call-1/client%3Fx%3D1/raw');
   assert.equal(clientStreamPath('a/b', 'c', 'd'), '/api/a%2Fb/c/d/raw');
+});
+
+await check('under a sub-path the path starts with it', () => {
+  // A build with NEXT_PUBLIC_BASE_PATH=/stats has its routes at /stats/api/…,
+  // and the browser resolves a leading `/` from the root of the host.
+  assert.equal(clientStreamPath('room', 'call-1', 'client-1', '/stats'), '/stats/api/room/call-1/client-1/raw');
+  assert.equal(clientStreamPath('room', 'call-1', 'client-1', ''), '/api/room/call-1/client-1/raw');
+});
+
+await check('a path from the API is fetched where the API is', () => {
+  // Same origin: the browser resolves the path, nothing to do.
+  assert.equal(streamUrl('/stats/api/r/c/x/raw', ''), '/stats/api/r/c/x/raw');
+  assert.equal(streamUrl('/stats/api/r/c/x/raw', '/stats'), '/stats/api/r/c/x/raw');
+  // The API on another origin (NEXT_PUBLIC_API_BASE_URL): the path belongs to
+  // that origin, not to the one the page came from.
+  assert.equal(streamUrl('/api/r/c/x/raw', 'https://api.example.org'), 'https://api.example.org/api/r/c/x/raw');
+  assert.equal(
+    streamUrl('/stats/api/r/c/x/raw', 'https://api.example.org/stats'),
+    'https://api.example.org/stats/api/r/c/x/raw',
+  );
+  // A presigned URL is complete already and stays as it is.
+  const signed = 'https://s3.example.org/b/r/c/x.jsonl?X-Amz-Signature=abc';
+  assert.equal(streamUrl(signed, 'https://api.example.org'), signed);
+  assert.equal(streamUrl(signed, ''), signed);
 });
 
 await check('without the flag it still presigns, against the public endpoint', async () => {
