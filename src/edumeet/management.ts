@@ -230,8 +230,13 @@ const MAX_ROOM_LOOKUPS = 200;
  */
 const MAX_OWNER_ROWS = 500;
 const OWNER_PAGES = 20;
-/** The folder the media node files a call under when its room name is unusable: anybody's calls, nobody's room. */
-const SHARED_ROOM_FOLDER = 'unknown-room';
+/**
+ * Names that are no room of anybody's: the folder the media node files a call
+ * under when its room name is unusable (anybody's calls), and the fixed API
+ * routes (`app/api/health`, `app/api/session`), which `/api/<room>` would reach
+ * instead of the room. Keep in step with the folders under `app/api/`.
+ */
+const NOT_A_ROOM = new Set(['unknown-room', 'health', 'session']);
 
 export interface OwnedRoomsResult {
   rooms: OwnedRoom[];
@@ -298,7 +303,7 @@ export async function ownedRooms(
       // Not a room's folder: the media node's shared one, or a name the
       // redaction would change in the answers (an address), which then would
       // not lead back to the room.
-      if (room.name === SHARED_ROOM_FOLDER || isMaskedText(room.name)) continue;
+      if (NOT_A_ROOM.has(room.name) || isMaskedText(room.name)) continue;
       if (!Number.isSafeInteger(since) || since <= 0) continue;
       rooms.push({ name: room.name, since });
     }
@@ -308,8 +313,13 @@ export async function ownedRooms(
 
   rooms.sort((a, b) => b.since - a.since);
   const kept: OwnedRoom[] = [];
+  // One name, one folder: of several rooms by the same name, the newest
+  // counts, so the bound is never older than the room the user owns now.
+  const named = new Set<string>();
   let chars = 0;
   for (const room of rooms) {
+    if (named.has(room.name)) continue;
+    named.add(room.name);
     // As the token holds it: ["name",1796000000000],
     chars += room.name.length + 20;
     if (chars > MAX_ROOMS_CHARS) break;

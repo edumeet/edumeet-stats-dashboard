@@ -1,5 +1,5 @@
 import { GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { isCallSummaryName, normalizeCallSummary } from '../schema/CallSummary.ts';
+import { isCallSummaryName } from '../schema/CallSummary.ts';
 import { withoutBasePath } from '../lib/basePath.ts';
 import type { ManagementSession } from '../lib/auth/session.ts';
 import { bucketName, s3Client, storageConfig, toStorageKey } from '../lib/s3.ts';
@@ -91,6 +91,7 @@ async function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
  */
 async function callStart(prefix: string): Promise<number | null> {
   let oldest = Infinity;
+  let parts = 0;
   const summaries: string[] = [];
   let token: string | undefined;
   let pages = 0;
@@ -108,6 +109,7 @@ async function callStart(prefix: string): Promise<number | null> {
       } else if (name.endsWith('.jsonl')) {
         const part = PART_START.exec(name);
         if (!part) return null;
+        parts += 1;
         if (Number(part[1]) < oldest) oldest = Number(part[1]);
       }
     }
@@ -115,16 +117,20 @@ async function callStart(prefix: string): Promise<number | null> {
     pages += 1;
   } while (token && pages < 20);
 
-  // More than the pages read, no summary, or more summaries than are read.
-  if (token || summaries.length === 0 || summaries.length > MAX_SUMMARIES) return null;
+  // More than the pages read, no part, no summary, or more summaries than are read.
+  if (token || parts === 0 || summaries.length === 0 || summaries.length > MAX_SUMMARIES) return null;
 
   for (const key of summaries) {
     try {
       const obj = await s3Client().send(new GetObjectCommand({ Bucket: bucketName(), Key: key }));
       const parsed = JSON.parse((await obj.Body?.transformToString()) ?? 'null') as unknown;
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      const startedAt = normalizeCallSummary(parsed)?.startedAt;
-      if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt < oldest) oldest = startedAt;
+      // Absent is fine; present, it must be a time.
+      if ('startedAt' in parsed) {
+        const startedAt = (parsed as { startedAt: unknown }).startedAt;
+        if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null;
+        if (startedAt < oldest) oldest = startedAt;
+      }
     } catch {
       return null;
     }
@@ -174,7 +180,8 @@ async function redacted(response: Response): Promise<Response> {
     }
     return new Response(JSON.stringify(redact(body)), { status: response.status, headers });
   }
-  if (!response.body || response.status >= 300) return response;
+  // No body, nothing to redact; any other body, error or not, is refused.
+  if (!response.body) return response;
   return json(403, 'Not available to room owners.');
 }
 
@@ -186,7 +193,9 @@ export async function serveRoomOwner(
   // A presigned URL hands out the file as stored, past the redaction.
   if (!storageConfig().proxyStreams) return json(403, 'Room owners need S3_PROXY_STREAMS=true.');
 
-  const rooms = new Map((session.rooms ?? []).map((r) => [r.name, r.since]));
+  // One bound per name, the newest, also for a session from before names were made unique.
+  const rooms = new Map<string, number>();
+  for (const r of session.rooms ?? []) rooms.set(r.name, Math.max(r.since, rooms.get(r.name) ?? -Infinity));
   const segments = apiSegments(request);
   if (segments === null) return json(400, 'Not a readable path.');
 
@@ -227,11 +236,12 @@ export async function serveRoomOwner(
         }
       };
       // The list comes newest first; past the bound, older calls are left out rather than checked.
+      const cut = body.calls.length > MAX_LISTED_CALLS;
       body.calls = body.calls.slice(0, MAX_LISTED_CALLS);
       keep.length = body.calls.length;
       await Promise.all(Array.from({ length: Math.min(MAX_CHECKS_AT_ONCE, body.calls.length) }, worker));
       body.calls = body.calls.filter((_, i) => keep[i]);
-      if (keep.length === MAX_LISTED_CALLS) body.truncated = true;
+      if (cut) body.truncated = true;
     }
     return redacted(new Response(JSON.stringify(body), { status: response.status, headers: response.headers }));
   }

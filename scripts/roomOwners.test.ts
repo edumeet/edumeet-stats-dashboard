@@ -152,6 +152,29 @@ await check('the media node\'s shared folder and a name the redaction changes ar
   assert.deepEqual(result.session.rooms?.map((r) => r.name), ['room-1']);
 });
 
+await check('the fixed API routes are no room either: health, session', async () => {
+  const answers: Record<string, { status: number; body?: unknown }> = {
+    ...OWNER_ANSWERS,
+    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '6', userId: '3' }, { roomId: '7', userId: '3' }] } },
+    '/rooms/6': { status: 200, body: { id: '6', name: 'health', tenantId: '1', createdAt: '1796000000000' } },
+    '/rooms/7': { status: 200, body: { id: '7', name: 'session', tenantId: '1', createdAt: '1796000000000' } },
+  };
+  const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
+  assert.ok(result.status === 'ok', JSON.stringify(result));
+  assert.deepEqual(result.session.rooms?.map((r) => r.name), ['room-1']);
+});
+
+await check('two rooms by the same name: one entry, the newest bound', async () => {
+  const answers: Record<string, { status: number; body?: unknown }> = {
+    ...OWNER_ANSWERS,
+    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '8', userId: '3' }] } },
+    '/rooms/8': { status: 200, body: { id: '8', name: 'room-1', tenantId: '1', createdAt: '1796100000000' } },
+  };
+  const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
+  assert.ok(result.status === 'ok', JSON.stringify(result));
+  assert.deepEqual(result.session.rooms, [{ name: 'room-1', since: 1796100000000 }]);
+});
+
 await check('a tenant admin stays a full view', async () => {
   const admin = { ...plain, tenantAdmin: true };
   const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW,
@@ -357,6 +380,12 @@ const OBJECTS: Record<string, { body: string; at: string }> = {
   'a.test/room-1/whole-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/whole-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   'a.test/room-2/x-call/c1.jsonl': { body: '{}\n', at: '2026-11-30T11:00:00Z' },
+  // Ended, begun after the room by its summary, but without a single part.
+  'a.test/room-1/noparts-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), []), at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/noparts-call/mediasoup-router-r1.json': { body: '{}', at: '2026-11-30T11:00:00Z' },
+  // A startedAt that is there but no time.
+  [`a.test/room-1/badstart-call/c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`]: { body: '{}\n', at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/badstart-call/call-summary-s1.json': { body: JSON.stringify({ callId: 'x', startedAt: '2026-11-29T00:00:00Z' }), at: '2026-11-30T11:00:00Z' },
   // Uploaded after the room was created, but begun before: by its summary, or by a part's name.
   'a.test/room-1/spanning-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/spanning-call/call-summary-s1.json': {
@@ -468,6 +497,41 @@ try {
       for (const call of ['running-call', 'null-call', 'whole-call']) {
         assert.equal((await raw(req(`/api/room-1/${call}/c1/raw`, cookie), { room: 'room-1', call })).status, 404, call);
       }
+    });
+  });
+
+  await check('a call without a part, or with a startedAt that is no time, is not found', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      for (const call of ['noparts-call', 'badstart-call']) {
+        assert.equal((await raw(req(`/api/room-1/${call}/c1/raw`, cookie), { room: 'room-1', call })).status, 404, call);
+      }
+    });
+  });
+
+  await check('a body that is not JSON goes to a room owner never, error or not', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      const text = guarded(async () => new Response('Logitech BRIO at 81.166.12.34', { status: 500, headers: { 'content-type': 'text/plain' } }));
+      const res = await text(req('/api/room-1/new-call', cookie), {});
+      assert.equal(res.status, 403);
+      assert.doesNotMatch(await res.text(), /Logitech|81\.166/);
+      const empty = guarded(async () => new Response(null, { status: 304 }));
+      assert.equal((await empty(req('/api/room-1/new-call', cookie), {})).status, 304);
+    });
+  });
+
+  await check('exactly as many calls as are checked is not called cut; one more is', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor({ ...OWNER, rooms: [{ name: 'room-200', since: ROOM_CREATED }, { name: 'room-201', since: ROOM_CREATED }] });
+      for (let i = 0; i < 201; i++) {
+        if (i < 200) OBJECTS[`a.test/room-200/call-${i}/c1.jsonl`] = { body: '{}\n', at: '2026-11-30T11:00:00Z' };
+        OBJECTS[`a.test/room-201/call-${i}/c1.jsonl`] = { body: '{}\n', at: '2026-11-30T11:00:00Z' };
+      }
+      const exact = (await (await listCalls(req('/api/room-200', cookie), { room: 'room-200' })).json()) as { truncated?: boolean };
+      assert.equal(exact.truncated, undefined);
+      const more = (await (await listCalls(req('/api/room-201', cookie), { room: 'room-201' })).json()) as { truncated?: boolean };
+      assert.equal(more.truncated, true);
     });
   });
 
