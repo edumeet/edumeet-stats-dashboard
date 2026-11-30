@@ -29,8 +29,9 @@ export function isOpenPath(pathname: string): boolean {
     // caller without a session.
     pathname === '/api/health' ||
     // Where browsers report what the Content-Security-Policy blocked or would
-    // have blocked. It takes reports and gives nothing back.
-    pathname === '/csp-report'
+    // have blocked. It takes reports and gives nothing back. Under /auth/, as
+    // every first path segment elsewhere is a room's address.
+    pathname === '/auth/csp-report'
   );
 }
 

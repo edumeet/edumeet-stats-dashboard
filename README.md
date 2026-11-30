@@ -104,7 +104,7 @@ OIDC_ALLOW_VALUES=stats-viewer
 - Every page carries a Content-Security-Policy (`src/edumeet/csp.ts`): scripts
   only with the page's nonce, nothing inline, no other origin, no framing.
   `CSP_MODE=report-only` (the default) only reports what it would block, to
-  `/csp-report`, logged as `[csp]` lines; `CSP_MODE=enforce` blocks it;
+  `/auth/csp-report`, logged as `[csp]` lines; `CSP_MODE=enforce` blocks it;
   `CSP_MODE=off` sends no policy. Run report-only for a while, read the
   `[csp]` lines, then enforce. Under eduMEET this matters more: the dashboard
   shares its origin with the meetings, whose sign-in token is in the browser's

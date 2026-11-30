@@ -3,7 +3,7 @@ import { publicHref, readAuthConfig } from '@/lib/auth/config';
 import { gate } from '@/lib/auth/gate';
 import { cookieNames, readSessionToken } from '@/lib/auth/session';
 import { BASE_PATH } from '@/lib/basePath';
-import { buildCsp, cspHeaderName, cspMode, newNonce } from '@/edumeet/csp';
+import { buildCsp, cspHeaderName, cspMode, hasOwnPolicy, newNonce } from '@/edumeet/csp';
 
 /**
  * Nothing is served without a session.
@@ -58,7 +58,7 @@ export async function middleware(request: NextRequest) {
       // edumeet: a Content-Security-Policy with this request's nonce (src/edumeet/csp.ts).
       // Next reads the nonce from the request's header and puts it on its scripts.
       const mode = cspMode();
-      if (mode === 'off') return NextResponse.next();
+      if (mode === 'off' || hasOwnPolicy(pathname)) return NextResponse.next();
       const policy = buildCsp(newNonce(), BASE_PATH);
       const headers = new Headers(request.headers);
       headers.set(cspHeaderName(mode), policy);

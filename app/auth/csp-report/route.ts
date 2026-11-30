@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 
 /**
- * POST /csp-report
+ * POST /auth/csp-report
  *
  * Browsers send here what the Content-Security-Policy blocked, or with
  * `CSP_MODE=report-only` would have blocked (src/edumeet/csp.ts). One short
@@ -28,7 +28,13 @@ function where(value: unknown): string {
   }
 }
 
+/** One field for the log: printable, short. */
+const plain = (value: unknown, max: number): string => String(value ?? '-').replace(/[^\x20-\x7e]/g, '').slice(0, max);
+
 export async function POST(request: Request) {
+  // Refused by its stated size before anything is read.
+  const length = Number(request.headers.get('content-length') ?? '0');
+  if (!Number.isFinite(length) || length > MAX_BODY) return new Response(null, { status: 413 });
   const text = await request.text();
   if (text.length > MAX_BODY) return new Response(null, { status: 413 });
 
@@ -53,11 +59,11 @@ export async function POST(request: Request) {
     logged += 1;
     console.warn(
       '[csp] %s blocked %s on %s (source %s, disposition %s)',
-      String(r['effective-directive'] ?? r.effectiveDirective ?? r['violated-directive'] ?? '-').slice(0, 40),
+      plain(r['effective-directive'] ?? r.effectiveDirective ?? r['violated-directive'], 40),
       where(r['blocked-uri'] ?? r.blockedURL),
       where(r['document-uri'] ?? r.documentURL),
       where(r['source-file'] ?? r.sourceFile),
-      String(r.disposition ?? '-').slice(0, 12),
+      plain(r.disposition, 12),
     );
   }
   return new Response(null, { status: 204 });
