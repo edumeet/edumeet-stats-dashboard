@@ -18,20 +18,28 @@ export type GateDecision =
   /** The sign-in is not configured: 503 for everything. */
   | 'unavailable';
 
+/**
+ * The handlers under `/auth/`, by exact path: everything else there, `/auth`
+ * itself included, is a room's address like any first segment.
+ */
+export const AUTH_HANDLERS: readonly string[] = [
+  // The sign-in itself. Each of these checks what it needs on its own.
+  '/auth/login',
+  '/auth/callback',
+  '/auth/logout',
+  // Where browsers report what the Content-Security-Policy blocked or would
+  // have blocked. It takes reports and gives nothing back. Under /auth/, as
+  // every first path segment elsewhere is a room's address.
+  '/auth/csp-report',
+];
+
 /** Paths that answer without a session. `pathname` is without the sub-path. */
 export function isOpenPath(pathname: string): boolean {
   return (
-    // The sign-in itself. Each of these checks what it needs on its own.
-    pathname === '/auth/login' ||
-    pathname === '/auth/callback' ||
-    pathname === '/auth/logout' ||
+    AUTH_HANDLERS.includes(pathname) ||
     // The container's healthcheck. Says "ok" or not and nothing else to a
     // caller without a session.
-    pathname === '/api/health' ||
-    // Where browsers report what the Content-Security-Policy blocked or would
-    // have blocked. It takes reports and gives nothing back. Under /auth/, as
-    // every first path segment elsewhere is a room's address.
-    pathname === '/auth/csp-report'
+    pathname === '/api/health'
   );
 }
 

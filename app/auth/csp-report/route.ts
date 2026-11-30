@@ -1,3 +1,5 @@
+import { logField } from '@/edumeet/csp';
+
 export const dynamic = 'force-dynamic';
 
 /**
@@ -47,8 +49,6 @@ async function readAtMost(request: Request, max: number): Promise<string | null>
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
-/** One field for the log: printable, short. */
-const plain = (value: unknown, max: number): string => String(value ?? '-').replace(/[^\x20-\x7e]/g, '').slice(0, max);
 
 export async function POST(request: Request) {
   // Refused by its stated size before anything is read.
@@ -79,11 +79,11 @@ export async function POST(request: Request) {
     logged += 1;
     console.warn(
       '[csp] %s blocked %s on %s (source %s, disposition %s)',
-      plain(r['effective-directive'] ?? r.effectiveDirective ?? r['violated-directive'], 40),
+      logField(r['effective-directive'] ?? r.effectiveDirective ?? r['violated-directive'], 40),
       where(r['blocked-uri'] ?? r.blockedURL),
       where(r['document-uri'] ?? r.documentURL),
       where(r['source-file'] ?? r.sourceFile),
-      plain(r.disposition, 12),
+      logField(r.disposition, 12),
     );
   }
   return new Response(null, { status: 204 });

@@ -19,8 +19,11 @@
  * `S3_PROXY_STREAMS` the browser fetches sample files from storage itself,
  * so that origin is allowed to connect to.
  *
- * Pages under `/auth/` are left alone: they set their own, stricter policy.
+ * The sign-in handlers under `/auth/` are left alone: they set their own,
+ * stricter policy, or answer no page.
  */
+
+import { AUTH_HANDLERS } from '../lib/auth/gate.ts';
 
 export type CspMode = 'report-only' | 'enforce' | 'off';
 
@@ -40,36 +43,87 @@ export function newNonce(): string {
 
 /**
  * Where the browser fetches presigned sample files from, when it does: the
- * public endpoint, the endpoint, or AWS. Nothing with S3_PROXY_STREAMS=true.
+ * public endpoint, or the endpoint, and with virtual-hosted addressing
+ * (`S3_FORCE_PATH_STYLE=false`, as on R2) the bucket's own host name below it;
+ * or AWS, in its China partition for a `cn-` region. Nothing with
+ * S3_PROXY_STREAMS=true.
  */
-export function storageOrigin(env: Record<string, string | undefined> = process.env): string | null {
-  if (env.S3_PROXY_STREAMS === 'true') return null;
+export function storageSources(env: Record<string, string | undefined> = process.env): string[] {
+  if (env.S3_PROXY_STREAMS === 'true') return [];
   const endpoint = env.S3_PUBLIC_ENDPOINT || env.S3_ENDPOINT;
-  if (!endpoint) return 'https://*.amazonaws.com';
+  if (!endpoint) return [(env.S3_REGION ?? '').startsWith('cn-') ? 'https://*.amazonaws.com.cn' : 'https://*.amazonaws.com'];
   try {
-    return new URL(endpoint).origin;
+    const url = new URL(endpoint);
+    const sources = [url.origin];
+    if (env.S3_FORCE_PATH_STYLE === 'false' && env.S3_BUCKET) sources.push(`${url.protocol}//${env.S3_BUCKET}.${url.host}`);
+    return sources;
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** Is this path's page one of the sign-in pages, which set their own policy? */
-export const hasOwnPolicy = (pathname: string): boolean => pathname === '/auth' || pathname.startsWith('/auth/');
+/**
+ * The API's origin when it is not this one (`NEXT_PUBLIC_API_BASE_URL` as a
+ * full URL, src/api/client.ts); a path is this origin. Read at build time,
+ * like the client reads it.
+ */
+export function apiSource(base: string | undefined = process.env.NEXT_PUBLIC_API_BASE_URL): string[] {
+  if (!base || !/^https?:\/\//i.test(base)) return [];
+  try {
+    return [new URL(base).origin];
+  } catch {
+    return [];
+  }
+}
 
-export function buildCsp(nonce: string, basePath: string, env: Record<string, string | undefined> = process.env): string {
-  const storage = storageOrigin(env);
+/**
+ * Where a form may lead: here, and with the OIDC sign-in the provider, whose
+ * logout page "Sign out" ends on (a redirect a form's target must allow too).
+ */
+export function formTargets(env: Record<string, string | undefined> = process.env): string[] {
+  if ((env.AUTH_MODE ?? '').trim().toLowerCase() === 'management' || !env.OIDC_ISSUER) return [];
+  try {
+    return [new URL(env.OIDC_ISSUER).origin];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Is this path's page one of the sign-in handlers, which set their own policy
+ * or none? Exactly those (src/lib/auth/gate.ts): a room called `auth` keeps
+ * the policy.
+ */
+export const hasOwnPolicy = (pathname: string): boolean => AUTH_HANDLERS.includes(pathname);
+
+export function buildCsp(
+  nonce: string,
+  basePath: string,
+  env: Record<string, string | undefined> = process.env,
+  apiBase: string | undefined = process.env.NEXT_PUBLIC_API_BASE_URL,
+): string {
+  const join = (sources: string[]) => sources.map((s) => ` ${s}`).join('');
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src 'self'${storage ? ` ${storage}` : ''}`,
+    // data: for the screenshot, which fetches the image it drew (src/utils/screenshot.ts).
+    `connect-src 'self' data:${join([...apiSource(apiBase), ...storageSources(env)])}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",
-    "form-action 'self'",
+    `form-action 'self'${join(formTargets(env))}`,
     "frame-ancestors 'none'",
     `report-uri ${basePath}/auth/csp-report`,
   ].join('; ');
 }
+
+/**
+ * One field of a violation report for the log: printable, short. Anything but
+ * a string or a number is `-`: a report is anybody's JSON, and an object there
+ * may not even turn into a string.
+ */
+export const logField = (value: unknown, max: number): string =>
+  typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^\x20-\x7e]/g, '').slice(0, max) || '-' : '-';
