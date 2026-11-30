@@ -196,6 +196,16 @@ try {
     assert.equal(Object.keys(second?.clients ?? {}).length, 3);
   });
 
+  await check('a call listed without a time is read again each time: its key could not change', async () => {
+    const candidate = { roomId: 'room-4', callId: 'call-4' };
+    OBJECTS['d.test/room-4/call-4/call-summary-sfu1.json'] = raw(2.2, ['d1']);
+    const first = await withEnv(storage('d.test'), () => cachedSummary(candidate));
+    assert.equal(Object.keys(first?.clients ?? {}).length, 1);
+    OBJECTS['d.test/room-4/call-4/call-summary-sfu2.json'] = raw(2.2, ['d2']);
+    const second = await withEnv(storage('d.test'), () => cachedSummary(candidate));
+    assert.equal(Object.keys(second?.clients ?? {}).length, 2);
+  });
+
   await check('the whole read: rows of one folder, with and without a summary', async () => {
     const { calls, partial } = await withEnv(storage('b.test'), () => recentCalls());
     const byCall = Object.fromEntries(calls.map((c) => [`${c.roomId}/${c.callId}`, c]));

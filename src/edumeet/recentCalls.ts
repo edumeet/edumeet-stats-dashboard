@@ -156,11 +156,12 @@ const cache = new Map<string, CallSummary | null>();
 
 export async function cachedSummary(candidate: Candidate): Promise<CallSummary | null> {
   const key = `${toStorageKey(`${candidate.roomId}/${candidate.callId}/`)}@${candidate.lastModified ?? ''}`;
-  if (cache.has(key)) return cache.get(key) ?? null;
+  if (candidate.lastModified !== undefined && cache.has(key)) return cache.get(key) ?? null;
   const { summary, complete } = await readCallSummary(candidate.roomId, candidate.callId);
   // A call without a summary yet, or with a part that failed, is asked again
-  // next time, not remembered as it is now.
-  if (summary && complete) {
+  // next time, not remembered as it is now. So is a call listed without a
+  // time: its key could not change when another summary arrives.
+  if (summary && complete && candidate.lastModified !== undefined) {
     cache.set(key, summary);
     if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value as string);
   }
