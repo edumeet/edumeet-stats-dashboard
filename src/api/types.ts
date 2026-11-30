@@ -45,6 +45,8 @@ export interface ClientInfo {
 export interface ClientsResponse {
   success: boolean;
   clients: ClientInfo[];
+  /** The call folder holds more objects than are read: clients or parts may be missing. */
+  truncated?: boolean;
   /**
    * Router ids discovered from the `mediasoup-router-<id>.json` objects in the
    * call folder. Independent of the call summaries, so the SFU view works even
@@ -85,6 +87,8 @@ export interface CallSession {
   clientSessions: Map<string, ClientSession>;
   callStart: number;
   callEnd: number;
+  /** The listing was cut: clients or parts may be missing (`ClientsResponse.truncated`). */
+  clientsCut?: boolean;
   _clientLabelMap?: Map<string, string>;
 }
 

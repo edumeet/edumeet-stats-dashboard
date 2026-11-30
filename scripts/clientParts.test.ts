@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { MAX_PARTS, clientFileOf, groupClients, joinParts, partsOf } from '../src/edumeet/clientParts.ts';
+import { buildCallSession } from '../src/utils/callModel.ts';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -105,6 +106,14 @@ check('one file alone is cleaned the same way, and empty parts add nothing', () 
   assert.equal(joinParts(['{"a":1}\n{"a"']), '{"a":1}\n');
   assert.equal(joinParts(['', '\n', '{"a":1}\n']), '{"a":1}\n');
   assert.equal(joinParts([]), '');
+});
+
+console.log('\na call folder read only in part');
+
+check('a cut listing reaches the call page as clientsCut, a whole one does not', () => {
+  const clients = [{ clientId: 'c1' }];
+  assert.equal(buildCallSession({ success: true, clients, truncated: true }).clientsCut, true);
+  assert.equal(buildCallSession({ success: true, clients }).clientsCut, undefined);
 });
 
 console.log(`\n${passed} checks passed`);

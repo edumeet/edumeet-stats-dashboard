@@ -54,6 +54,14 @@ export function CallPage() {
     return () => ac.abort();
   }, [roomId, callId, clearBanner, showBanner]);
 
+  // edumeet: a call folder past the listing's bound (src/edumeet/folderListing.ts)
+  // shows what was read, and says that it is not all.
+  useEffect(() => {
+    if (callSession?.clientsCut) {
+      showBanner('This call has more files than the dashboard reads at once: some participants or parts of their recordings may be missing below.', 'info');
+    }
+  }, [callSession, showBanner]);
+
   const handleViewClient = useCallback(
     (clientId: string) => {
       router.push(
