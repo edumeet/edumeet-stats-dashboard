@@ -223,7 +223,8 @@ function readManagementConfig(env: Env, buildBasePath: string): AuthConfig {
   // A presigned URL stays valid for S3_PRESIGN_TTL whatever happens to the
   // session it was made for: past its end, past a role taken away. Through the
   // dashboard every read is checked against the session of that moment.
-  if (value('S3_PROXY_STREAMS') !== 'true') {
+  // Exactly as storage reads it (src/lib/s3.ts): `true `, `TRUE` there presign.
+  if (env.S3_PROXY_STREAMS !== 'true') {
     problems.push('S3_PROXY_STREAMS must be true with AUTH_MODE=management: a presigned URL outlives the session');
   }
 

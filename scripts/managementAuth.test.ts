@@ -16,6 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { isManagementMode, readAuthConfig, type ManagementSettings } from '../src/lib/auth/config.ts';
 import { gate } from '../src/lib/auth/gate.ts';
 import { guarded } from '../src/lib/auth/guard.ts';
+import { healthVerdict } from '../src/edumeet/health.ts';
 import {
   createManagementSessionToken,
   createSessionToken,
@@ -60,6 +61,7 @@ const ENV_KEYS = [
   'AUTH_DISABLED', 'AUTH_MODE', 'AUTH_SECRET', 'MGMT_URL', 'AUTH_PUBLIC_URL', 'AUTH_SESSION_TTL',
   'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES',
   'S3_BUCKET', 'S3_ENDPOINT', 'S3_PREFIX', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_FORCE_PATH_STYLE',
+  'S3_PROXY_STREAMS',
 ];
 
 async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
@@ -107,7 +109,7 @@ await check('without MGMT_URL or the secret it is closed, not open', () => {
 });
 
 await check('presigned URLs are refused: they would outlive the session', () => {
-  for (const streams of [undefined, 'false', 'TRUE']) {
+  for (const streams of [undefined, 'false', 'TRUE', 'true ', ' true']) {
     const config = read({ ...GOOD, S3_PROXY_STREAMS: streams });
     assert.equal(config.mode, 'misconfigured', String(streams));
     assert.match((config as { problems: string[] }).problems.join(';'), /S3_PROXY_STREAMS/);
@@ -133,6 +135,20 @@ await check('the session lasts minutes by default, at most eight hours', () => {
   assert.equal(settings({ AUTH_SESSION_TTL: '600' }).sessionTtl, 600);
   assert.equal(read({ ...GOOD, AUTH_SESSION_TTL: '86400' }).mode, 'misconfigured');
   assert.equal(read({ ...GOOD, AUTH_SESSION_TTL: '10' }).mode, 'misconfigured');
+});
+
+await check('health: the verdict only; storage asked for signed-in callers only', async () => {
+  let probes = 0;
+  const up = async () => { probes += 1; };
+  const down = async () => { probes += 1; throw new Error('connect ECONNREFUSED 10.0.0.5:7070'); };
+  assert.equal(await healthVerdict([], true, true, down), 'unreachable');
+  assert.equal(await healthVerdict([], true, true, up), 'ok');
+  assert.equal(probes, 2);
+  // The container's healthcheck, not signed in: no storage call, even when asked.
+  assert.equal(await healthVerdict([], false, true, down), 'ok');
+  assert.equal(await healthVerdict([], true, false, down), 'ok');
+  assert.equal(probes, 2);
+  assert.equal(await healthVerdict(['S3_BUCKET is not set'], true, true, up), 'misconfigured');
 });
 
 await check('isManagementMode follows AUTH_MODE, and AUTH_DISABLED wins', () => {

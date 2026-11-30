@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { callerOf, mayRead } from '@/lib/auth/guard';
+import { healthVerdict } from '@/edumeet/health';
 import {
   announceStorageConfig,
   s3Client,
@@ -73,15 +74,9 @@ export async function GET(request: Request) {
   // them that an empty list is an outage, not an empty bucket. So the deep
   // check runs for them, and they get its verdict, not its details.
   if (!mayRead(caller) || caller.config.mode === 'management') {
-    let status: 'ok' | 'misconfigured' | 'unreachable' = problems.length === 0 ? 'ok' : 'misconfigured';
-    if (status === 'ok' && mayRead(caller) && wantsDeep(request)) {
-      try {
-        await s3Client().send(new ListObjectsV2Command({ Bucket: config.bucket, MaxKeys: 1 }));
-      } catch (err) {
-        console.error('[api/health] storage unreachable: %s', err instanceof Error ? err.message : String(err));
-        status = 'unreachable';
-      }
-    }
+    const status = await healthVerdict(problems, mayRead(caller), wantsDeep(request), () =>
+      s3Client().send(new ListObjectsV2Command({ Bucket: config.bucket, MaxKeys: 1 })),
+    );
     return NextResponse.json({ status }, { status: status === 'ok' ? 200 : 503, headers: { 'Cache-Control': 'no-store' } });
   }
 
