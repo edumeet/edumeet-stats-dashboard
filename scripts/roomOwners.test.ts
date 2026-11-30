@@ -251,6 +251,13 @@ const OBJECTS: Record<string, { body: string; at: string }> = {
   'a.test/room-1/old-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-29T10:00:00Z' },
   'a.test/room-1/new-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-2/x-call/c1.jsonl': { body: '{}\n', at: '2026-11-30T11:00:00Z' },
+  // Uploaded after the room was created, but begun before: by its summary, or by a part's name.
+  'a.test/room-1/spanning-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/spanning-call/call-summary-s1.json': {
+    body: JSON.stringify({ callId: 'spanning-call', startedAt: Date.parse('2026-11-30T09:30:00Z'), endedAt: Date.parse('2026-11-30T10:30:00Z') }),
+    at: '2026-11-30T11:00:00Z',
+  },
+  [`a.test/room-1/part-call/c1~${Date.parse('2026-11-30T09:55:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
 };
 
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -308,7 +315,8 @@ const FULL: ManagementSession = { sub: 'management:2', name: 'Ann', host: 'a.tes
 
 // Stand-ins for the routes: what they read, the way they read it.
 const listRooms = guarded(async () => Response.json((await listFolders('')).entries.map((e) => e.id)));
-const listCalls = guarded(async (_r: Request, ctx: { room: string }) => Response.json((await listFolders(`${ctx.room}/`)).entries.map((e) => e.id)));
+// As app/api/[roomId]/route.ts answers.
+const listCalls = guarded(async (_r: Request, ctx: { room: string }) => Response.json({ success: true, calls: (await listFolders(`${ctx.room}/`)).entries }));
 const raw = guarded(async (_r: Request, ctx: { room: string; call: string }) => {
   const object = await getObjectStream(`${ctx.room}/${ctx.call}/c1.jsonl`);
   return new Response(object.body, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8' } });
@@ -321,7 +329,7 @@ try {
     await withEnv(ENV, async () => {
       const cookie = await cookieFor(OWNER);
       assert.deepEqual(await (await listRooms(req('/api', cookie), {})).json(), ['room-1']);
-      assert.deepEqual(await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json(), ['new-call']);
+      assert.deepEqual(((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id), ['new-call']);
       const full = await cookieFor(FULL);
       assert.deepEqual((await (await listRooms(req('/api', full), {})).json() as string[]).sort(), ['room-1', 'room-2']);
     });
@@ -333,6 +341,23 @@ try {
       assert.equal((await raw(req('/api/room-1/old-call/c1/raw', cookie), { room: 'room-1', call: 'old-call' })).status, 404);
       assert.equal((await listCalls(req('/api/room-2', cookie), { room: 'room-2' })).status, 404);
       assert.equal((await raw(req('/api/room-2/x-call/c1/raw', cookie), { room: 'room-2', call: 'x-call' })).status, 404);
+    });
+  });
+
+  await check('a call begun before the room, uploaded after it, is not found: by its summary or a part\'s name', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      assert.equal((await raw(req('/api/room-1/spanning-call/c1/raw', cookie), { room: 'room-1', call: 'spanning-call' })).status, 404);
+      assert.equal((await raw(req('/api/room-1/part-call/c1/raw', cookie), { room: 'room-1', call: 'part-call' })).status, 404);
+      // The full view reads them.
+      assert.equal((await raw(req('/api/room-1/spanning-call/c1/raw', await cookieFor(FULL)), { room: 'room-1', call: 'spanning-call' })).status, 200);
+    });
+  });
+
+  await check('recent calls across rooms are refused to a room owner, plainly', async () => {
+    await withEnv(ENV, async () => {
+      const res = await listRooms(req('/api?recent=1', await cookieFor(OWNER)), {});
+      assert.equal(res.status, 403);
     });
   });
 

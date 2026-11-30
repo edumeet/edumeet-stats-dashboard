@@ -1,4 +1,5 @@
-import { ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { isCallSummaryName, normalizeCallSummary } from '../schema/CallSummary.ts';
 import { withoutBasePath } from '../lib/basePath.ts';
 import type { ManagementSession } from '../lib/auth/session.ts';
 import { bucketName, s3Client, storageConfig, toStorageKey } from '../lib/s3.ts';
@@ -43,17 +44,30 @@ function apiSegments(request: Request): string[] | null {
   }
 }
 
-/** The oldest object of calls already read, by their whole storage key; `null` for none, or too many to read. */
+/** When calls already read began, by their whole storage key; `null` for none, or too many to read. */
 const callChecks = new Map<string, { at: number; oldest: number | null }>();
+
+/** A part's start, from its name: `<clientId>~<ms>.jsonl`. */
+const PART_START = /~(\d{1,15})\.jsonl$/;
 const CHECK_TTL_MS = 60_000;
 
-/** Did every object of this call come after `since`? Read in the call's own scope. */
+/**
+ * Did this call begin after `since`? Read in the call's own scope.
+ *
+ * Upload times alone are not enough: without parts a client's file is
+ * uploaded when it leaves, so a call that was running when the room was
+ * created would look new. The earliest of these counts:
+ * - when any object was stored;
+ * - the start in any part's name;
+ * - `startedAt` of any call summary (written when the call has ended).
+ */
 async function callSince(room: string, call: string, since: number): Promise<boolean> {
   const prefix = toStorageKey(`${room}/${call}/`);
   const cached = callChecks.get(prefix);
   if (cached && Date.now() - cached.at < CHECK_TTL_MS) return cached.oldest !== null && cached.oldest >= since;
 
   let oldest = Infinity;
+  const summaries: string[] = [];
   let token: string | undefined;
   let pages = 0;
   do {
@@ -64,10 +78,25 @@ async function callSince(room: string, call: string, since: number): Promise<boo
       // Without a time, an object cannot be shown to be the owner's.
       const at = o.LastModified?.getTime() ?? -Infinity;
       if (at < oldest) oldest = at;
+      const part = o.Key ? PART_START.exec(o.Key) : null;
+      if (part && Number(part[1]) < oldest) oldest = Number(part[1]);
+      if (o.Key && isCallSummaryName(o.Key.split('/').at(-1) ?? '')) summaries.push(o.Key);
     }
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
     pages += 1;
   } while (token && pages < 20);
+
+  for (const key of summaries.slice(0, 20)) {
+    try {
+      const obj = await s3Client().send(new GetObjectCommand({ Bucket: bucketName(), Key: key }));
+      const startedAt = normalizeCallSummary(JSON.parse((await obj.Body?.transformToString()) ?? 'null'))?.startedAt;
+      if (typeof startedAt === 'number' && startedAt < oldest) oldest = startedAt;
+    } catch {
+      // A summary that cannot be read says nothing about when the call began;
+      // the call is not shown rather than shown on less.
+      oldest = -Infinity;
+    }
+  }
 
   // Nothing, or more than the pages read: no oldest time, not theirs.
   const known = oldest !== Infinity && !token ? oldest : null;
@@ -114,6 +143,10 @@ export async function serveRoomOwner(
   if (segments === null) return json(400, 'Not a readable path.');
 
   const [room, call] = segments;
+  // The latest calls of all rooms read summaries across rooms; not for room owners yet.
+  if (segments.length === 0 && new URL(request.url).searchParams.has('recent')) {
+    return json(403, 'Recent calls are not available to room owners yet. Open your room from the room list.');
+  }
   const onlyRooms = segments.length === 0 || (segments.length === 1 && segments[0] === 'session');
   if (!onlyRooms) {
     const since = room === undefined ? undefined : rooms.get(room);
@@ -125,5 +158,29 @@ export async function serveRoomOwner(
   }
 
   const limits = { rooms, ...(!onlyRooms && call !== undefined && { call: { room, call } }) };
-  return redacted(await runInFolder(session.host, handler, limits));
+  const response = await runInFolder(session.host, handler, limits);
+
+  // A room's call list: only calls that began after the room, by the same
+  // check as opening one, so what is listed can be opened.
+  if (!onlyRooms && segments.length === 1 && response.ok && (response.headers.get('content-type') ?? '').includes('application/json')) {
+    const since = rooms.get(room)!;
+    const body = (await response.json()) as { calls?: Array<{ id?: unknown }> } & Record<string, unknown>;
+    if (Array.isArray(body.calls)) {
+      const keep: boolean[] = new Array(body.calls.length).fill(false);
+      let next = 0;
+      const worker = async () => {
+        while (next < body.calls!.length) {
+          const at = next++;
+          const id = body.calls![at]?.id;
+          if (typeof id === 'string' && id && !id.includes('/')) {
+            keep[at] = await runInFolder(session.host, () => callSince(room, id, since), { rooms, call: { room, call: id } });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, body.calls.length) }, worker));
+      body.calls = body.calls.filter((_, i) => keep[i]);
+    }
+    return redacted(new Response(JSON.stringify(body), { status: response.status, headers: response.headers }));
+  }
+  return redacted(response);
 }
