@@ -15,8 +15,11 @@
 /** `<clientId>.jsonl` or `<clientId>~<ms>.jsonl`. */
 const PART = /^(.+?)(?:~(\d{1,15}))?\.jsonl$/;
 
-/** Parts one client may have. Each costs a request, and a URL to sign. */
-export const MAX_PARTS = 500;
+/**
+ * Parts read of one client. Each costs a request, and a URL to sign. The media
+ * node's shortest part is 5 minutes, so this is 50 hours of one client.
+ */
+export const MAX_PARTS = 600;
 
 export interface ClientFile {
   clientId: string;
@@ -61,7 +64,8 @@ export function partsOf(names: string[], clientId: string): string[] {
     const single = `${clientId}.jsonl`;
     return names.includes(single) ? [single] : [];
   }
-  return parts.map((p) => p.name).slice(0, MAX_PARTS);
+  // Past the bound, the newest are kept: the end of a session is what is looked for.
+  return parts.map((p) => p.name).slice(-MAX_PARTS);
 }
 
 /**

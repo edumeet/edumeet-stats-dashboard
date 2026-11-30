@@ -78,9 +78,12 @@ check('an old address naming one part still opens that part', () => {
   assert.deepEqual(partsOf([`${ID}.jsonl`], `${ID}~20`), []);
 });
 
-check(`at most ${MAX_PARTS} parts`, () => {
+check(`at most ${MAX_PARTS} parts, the newest`, () => {
   const names = Array.from({ length: MAX_PARTS + 20 }, (_, i) => `${ID}~${i}.jsonl`);
-  assert.equal(partsOf(names, ID).length, MAX_PARTS);
+  const parts = partsOf(names, ID);
+  assert.equal(parts.length, MAX_PARTS);
+  assert.equal(parts[0], `${ID}~20.jsonl`);
+  assert.equal(parts.at(-1), `${ID}~${MAX_PARTS + 19}.jsonl`);
 });
 
 console.log('\njoining the parts');

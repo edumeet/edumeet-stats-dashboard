@@ -30,14 +30,20 @@ export async function loadClientPane(
   if (signal?.aborted) return false;
   if (!statsRes.stats || statsRes.stats.length === 0) return false;
 
-  // edumeet: a client can have several files, read in the order given
-  // (src/edumeet/clientParts.ts). One part missing does not lose the others.
-  const texts: string[] = [];
-  for (const ref of statsRes.stats) {
-    const text = await fetchSignedUrl(ref.signedUrl, signal);
-    if (signal?.aborted) return false;
-    if (text) texts.push(text);
-  }
+  // edumeet: a client can have several files, joined in the order given
+  // (src/edumeet/clientParts.ts), fetched a few at a time. One part missing
+  // does not lose the others.
+  const fetched: Array<string | null> = new Array(statsRes.stats.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < statsRes.stats.length && !signal?.aborted) {
+      const at = next++;
+      fetched[at] = await fetchSignedUrl(statsRes.stats[at].signedUrl, signal);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, statsRes.stats.length) }, worker));
+  if (signal?.aborted) return false;
+  const texts = fetched.filter((text): text is string => Boolean(text));
   if (texts.length === 0) return false;
   // Joined even when there is one: a file cut off in a line keeps its whole lines.
   const statsJsonl = joinParts(texts);

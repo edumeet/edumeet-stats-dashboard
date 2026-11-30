@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { guarded } from '@/lib/auth/guard';
 import { keySegments } from '@/lib/keys';
-import { listObjects } from '@/lib/s3';
 import { isCallSummaryName, sfuIdFromSummaryName } from '@/schema/CallSummary';
 import { clientFileOf, groupClients } from '@/edumeet/clientParts';
+import { listFolder } from '@/edumeet/folderListing';
 
 /**
  * Never prerendered.
@@ -50,7 +50,8 @@ export const GET = guarded(async (
   }
   const [roomId, callId] = segments;
   try {
-    const objects = await listObjects(`${roomId}/${callId}/`);
+    // edumeet: all pages, up to a bound; one page held only the first 1000 objects.
+    const { objects, truncated } = await listFolder(`${roomId}/${callId}/`);
 
     const clients: { clientId: string; lastModified?: number }[] = [];
     // edumeet: `<id>.jsonl` and its parts `<id>~<ms>.jsonl` are one client (src/edumeet/clientParts.ts).
@@ -94,6 +95,8 @@ export const GET = guarded(async (
 
     return NextResponse.json({
       success: true,
+      // More objects than the listing reads: clients or parts may be missing.
+      truncated,
       clients,
       routerIds,
       sfuIds: [...sfuIds].sort(),

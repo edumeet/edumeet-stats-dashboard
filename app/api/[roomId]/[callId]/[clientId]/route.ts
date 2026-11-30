@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { guarded } from '@/lib/auth/guard';
 import { keySegments } from '@/lib/keys';
-import { clientStreamKey, clientStreamPath, listObjects, presignGet, storageConfig } from '@/lib/s3';
+import { clientStreamKey, clientStreamPath, presignGet, storageConfig } from '@/lib/s3';
 import { partsOf } from '@/edumeet/clientParts';
+import { listFolder } from '@/edumeet/folderListing';
 
 /**
  * Never prerendered.
@@ -50,8 +51,10 @@ export const GET = guarded(async (
 
     // edumeet: the client's file and its parts, `<id>~<ms>.jsonl`, oldest first
     // (src/edumeet/clientParts.ts). Listed rather than guessed, so only objects
-    // that exist get a URL. The loader reads them one after the other.
-    const names = (await listObjects(`${roomId}/${callId}/`)).map(({ key }) => key.split('/').at(-1) ?? '');
+    // that exist get a URL, and by the client's own prefix, so the other clients
+    // of a big call do not count.
+    const { objects } = await listFolder(`${roomId}/${callId}/${clientId}`);
+    const names = objects.map(({ key }) => key.split('/').at(-1) ?? '');
     const parts = partsOf(names, clientId).map((name) => name.slice(0, -'.jsonl'.length));
     if (parts.length === 0) return NextResponse.json({ stats: [] }, { status: 404 });
 
