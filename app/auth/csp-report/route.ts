@@ -12,6 +12,10 @@ export const dynamic = 'force-dynamic';
  * Open, since a browser sends reports without the session: so it takes small
  * bodies only, logs a bounded number per minute, writes only the directive
  * and the origins and paths involved (no query strings), and answers nothing.
+ *
+ * The bound is per server process: 60 lines a minute for each running
+ * instance of the dashboard, not for all of them together. eduMEET runs one.
+ * Behind a load balancer with several, expect that many times the lines.
  */
 
 const MAX_BODY = 8 * 1024;
