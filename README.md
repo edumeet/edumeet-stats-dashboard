@@ -1333,6 +1333,7 @@ npm run test:storage-config     # the deployment's storage settings, and what co
 npm run test:auth               # who gets in: settings, the decision per request, cookies, every route wrapped
 npm run test:oidc-flow          # one sign-in end to end against a provider inside the test, and ten ways it must fail
 npm run test:listing            # the room and call lists on 300,000 objects: bounded, shared, stopped
+npm run test:safe-html          # tooltip markup: sample text stays text, and no sink takes anything else
 ```
 
 `scripts/fixtures/` holds an unmodified `call-summary.json` and
