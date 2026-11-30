@@ -1,5 +1,5 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
-import type { FolderEntry } from '../lib/listing.ts';
+import type { FolderEntry, FolderListing } from '../lib/listing.ts';
 import { bucketName, listFolders, listObjects, s3Client, toStorageKey } from '../lib/s3.ts';
 import {
   isCallSummaryName,
@@ -47,7 +47,10 @@ export interface RecentCall {
 
 export interface RecentCallsResult {
   calls: RecentCall[];
-  /** Rooms left unread because of the room budget: older calls may be missing. */
+  /**
+   * Calls may be missing or out of order: rooms left unread because of the
+   * room budget, a listing cut short, or times a listing could not read.
+   */
   partial: boolean;
 }
 
@@ -63,30 +66,38 @@ interface Candidate {
 /**
  * The newest `limit` calls, reading as few rooms as it can, and no more than
  * `maxRooms`. Rooms come newest first; a room older than the oldest call kept
- * cannot hold a newer one, so the walk stops there.
+ * cannot hold a newer one, so the walk stops there. That holds only when the
+ * rooms' times are all known (`roomTimesComplete`): otherwise a room may be
+ * newer than it says, and the walk goes on to the budget.
  */
 export async function selectRecentCalls(
   rooms: FolderEntry[],
-  listCalls: (roomId: string) => Promise<FolderEntry[]>,
+  listCalls: (roomId: string) => Promise<FolderEntry[] | FolderListing>,
   limit: number,
   maxRooms: number,
+  roomTimesComplete = true,
 ): Promise<{ candidates: Candidate[]; partial: boolean }> {
   let candidates: Candidate[] = [];
   let read = 0;
+  // A call listing cut short, or without all its times: calls may be missing.
+  let callsPartial = false;
   for (const room of rooms) {
     const oldestKept = candidates.at(-1)?.lastModified ?? 0;
-    if (candidates.length >= limit && (room.lastModified ?? 0) <= oldestKept) {
-      return { candidates, partial: false };
+    if (roomTimesComplete && candidates.length >= limit && (room.lastModified ?? 0) <= oldestKept) {
+      return { candidates, partial: callsPartial };
     }
     if (read >= maxRooms) return { candidates, partial: true };
     read += 1;
-    for (const call of await listCalls(room.id)) {
+    const listed = await listCalls(room.id);
+    const calls = Array.isArray(listed) ? listed : listed.entries;
+    if (!Array.isArray(listed) && (listed.truncated || listed.activityPartial)) callsPartial = true;
+    for (const call of calls) {
       candidates.push({ roomId: room.id, callId: call.id, lastModified: call.lastModified });
     }
     candidates.sort((a, b) => (b.lastModified ?? 0) - (a.lastModified ?? 0));
     candidates = candidates.slice(0, limit);
   }
-  return { candidates, partial: false };
+  return { candidates, partial: callsPartial };
 }
 
 /** The part of a merged summary a row shows. No names. */
@@ -107,14 +118,18 @@ export function rowOf(candidate: Candidate, summary: CallSummary | null, now: nu
   return row;
 }
 
-/** One call's summaries, merged, as `GET /api/:room/:call/call-summary` merges them. `null` without any. */
-async function readCallSummary(roomId: string, callId: string): Promise<CallSummary | null> {
+/**
+ * One call's summaries, merged, as `GET /api/:room/:call/call-summary` merges
+ * them; `null` without any. `complete` is false when a part could not be read.
+ */
+async function readCallSummary(roomId: string, callId: string): Promise<{ summary: CallSummary | null; complete: boolean }> {
   const prefix = `${roomId}/${callId}/`;
   const keys = (await listObjects(prefix))
     .map((o) => o.key)
     .filter((key) => isCallSummaryName(key.split('/').at(-1) ?? ''))
     .sort();
   const parts: CallSummaryPart[] = [];
+  let complete = true;
   for (const key of keys) {
     const name = key.split('/').at(-1) ?? '';
     try {
@@ -122,11 +137,13 @@ async function readCallSummary(roomId: string, callId: string): Promise<CallSumm
       const text = await obj.Body?.transformToString();
       const summary = text ? normalizeCallSummary(JSON.parse(text)) : null;
       if (summary) parts.push({ summary, key: name, sfuId: sfuIdFromSummaryName(name) });
+      else complete = false;
     } catch {
       // One unreadable part does not lose the call; the call page says more.
+      complete = false;
     }
   }
-  return parts.length > 0 ? mergeCallSummaries(parts) : null;
+  return { summary: parts.length > 0 ? mergeCallSummaries(parts) : null, complete };
 }
 
 /**
@@ -140,9 +157,10 @@ const cache = new Map<string, CallSummary | null>();
 export async function cachedSummary(candidate: Candidate): Promise<CallSummary | null> {
   const key = `${toStorageKey(`${candidate.roomId}/${candidate.callId}/`)}@${candidate.lastModified ?? ''}`;
   if (cache.has(key)) return cache.get(key) ?? null;
-  const summary = await readCallSummary(candidate.roomId, candidate.callId);
-  // A call without a summary yet is asked again next time, not remembered as having none.
-  if (summary) {
+  const { summary, complete } = await readCallSummary(candidate.roomId, candidate.callId);
+  // A call without a summary yet, or with a part that failed, is asked again
+  // next time, not remembered as it is now.
+  if (summary && complete) {
     cache.set(key, summary);
     if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value as string);
   }
@@ -155,9 +173,10 @@ export async function recentCalls(
   const rooms = await listFolders('', signal);
   const { candidates, partial } = await selectRecentCalls(
     rooms.entries,
-    async (roomId) => (await listFolders(`${roomId}/`, signal)).entries,
+    (roomId) => listFolders(`${roomId}/`, signal),
     limit,
     maxRooms,
+    !rooms.activityPartial,
   );
 
   const now = Date.now();
@@ -170,5 +189,5 @@ export async function recentCalls(
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
-  return { calls: calls.filter(Boolean), partial: partial || rooms.truncated };
+  return { calls: calls.filter(Boolean), partial: partial || rooms.truncated || rooms.activityPartial };
 }

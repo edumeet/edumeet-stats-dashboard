@@ -65,6 +65,27 @@ await check('the room budget ends the walk and says so', async () => {
   assert.equal(partial, true);
 });
 
+await check('when the room times are incomplete, the walk does not stop early', async () => {
+  const read: string[] = [];
+  const listCalls = async (room: string) => {
+    read.push(room);
+    return [{ id: `${room}-call`, lastModified: { a: 90, b: 80, c: 95, d: 5 }[room] }];
+  };
+  // Room c says 10, but its times were not all read: it holds a call of 95.
+  const { candidates } = await selectRecentCalls(rooms(['a', 90], ['b', 80], ['c', 10], ['d', 5]), listCalls, 2, 10, false);
+  assert.deepEqual(read, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(candidates.map((c) => c.callId), ['c-call', 'a-call']);
+});
+
+await check('a room\'s call listing cut short, or without all its times, makes the answer partial', async () => {
+  for (const flags of [{ truncated: true, activityPartial: false }, { truncated: false, activityPartial: true }]) {
+    const { partial } = await selectRecentCalls(rooms(['a', 90]), async () => ({ entries: [{ id: 'a1', lastModified: 90 }], ...flags }), 5, 10);
+    assert.equal(partial, true, JSON.stringify(flags));
+  }
+  const { partial } = await selectRecentCalls(rooms(['a', 90]), async () => ({ entries: [], truncated: false, activityPartial: false }), 5, 10);
+  assert.equal(partial, false);
+});
+
 await check('rooms without a time are read after the others, while there is room', async () => {
   const { candidates } = await selectRecentCalls(rooms(['a', 90], ['x', undefined]), async (r) => [{ id: `${r}-c`, lastModified: r === 'a' ? 90 : undefined }], 5, 10);
   assert.deepEqual(candidates.map((c) => c.callId), ['a-c', 'x-c']);
@@ -139,12 +160,16 @@ function fakeStorage(objects: Record<string, string>) {
 const raw = (median: number, clients: string[]) =>
   JSON.stringify({ callId: 'call-1', attachments: { roomId: 'room-1', clients: Object.fromEntries(clients.map((c) => [c, { displayName: c }])) }, scores: { samples: 3, median }, startedAt: 1, endedAt: 2 });
 
-const server = fakeStorage({
+const OBJECTS: Record<string, string> = {
   'a.test/room-1/call-1/call-summary-sfu1.json': raw(4.2, ['a1', 'a2']),
+  // A second media node's summary that cannot be read (yet).
+  'c.test/room-3/call-3/call-summary-sfu1.json': raw(3.3, ['c1', 'c2']),
+  'c.test/room-3/call-3/call-summary-sfu2.json': '{ not json',
   'a.test/room-1/call-1/client-1.jsonl': '{}',
   'b.test/room-1/call-1/call-summary-sfu1.json': raw(1.1, ['b1', 'b2', 'b3']),
   'b.test/room-2/call-9/client-9.jsonl': '{}',
-});
+};
+const server = fakeStorage(OBJECTS);
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const storage = (prefix: string) => ({
   S3_BUCKET: 'b', S3_ENDPOINT: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, S3_PREFIX: prefix,
@@ -160,6 +185,15 @@ try {
     assert.equal(a?.scores?.median, 4.2);
     assert.equal(b?.scores?.median, 1.1);
     assert.equal(aAgain?.scores?.median, 4.2);
+  });
+
+  await check('a summary with a part that could not be read is not kept: the next read tries again', async () => {
+    const candidate = { roomId: 'room-3', callId: 'call-3', lastModified: 7 };
+    const first = await withEnv(storage('c.test'), () => cachedSummary(candidate));
+    assert.equal(first?.scores?.median, 3.3);
+    OBJECTS['c.test/room-3/call-3/call-summary-sfu2.json'] = raw(3.3, ['c3']);
+    const second = await withEnv(storage('c.test'), () => cachedSummary(candidate));
+    assert.equal(Object.keys(second?.clients ?? {}).length, 3);
   });
 
   await check('the whole read: rows of one folder, with and without a summary', async () => {
