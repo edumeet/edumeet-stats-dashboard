@@ -1,4 +1,6 @@
-import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import { createFolderLister, type ListedPage } from './listing.ts';
+import { BASE_PATH } from './basePath.ts';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
@@ -24,6 +26,13 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
  * tenants (`<tenantFqdn>/<roomId>/<callId>/…`). Listings and reads start inside
  * it and keys are relativized on the way out, so nothing downstream sees it.
  * Empty — the default — reads the whole bucket.
+ *
+ * `S3_PROXY_STREAMS=true` turns the presigning off: the client `.jsonl` streams
+ * are then read by this server and piped to the browser, which never talks to
+ * storage at all. It costs this process the bytes it was avoiding — the reason
+ * presigning is the default — and buys a deployment where storage needs no
+ * public name and no credentials leave the cluster. That is the difference
+ * between publishing an S3 endpoint to the internet for one dashboard and not.
  *
  * Those presigned URLs are why `S3_PUBLIC_ENDPOINT` exists. The server and the
  * browser do not always reach storage by the same name — inside a container
@@ -70,6 +79,8 @@ export interface StorageConfig {
   prefix: string;
   /** Endpoint to sign browser-facing URLs against, when it differs. */
   publicEndpoint?: string;
+  /** Stream client `.jsonl` through this server instead of presigning it. */
+  proxyStreams: boolean;
   bucket: string;
   region: string;
   forcePathStyle: boolean;
@@ -91,6 +102,10 @@ export function storageConfig(): StorageConfig {
     endpoint: process.env.S3_ENDPOINT || undefined,
     prefix: storagePrefix(),
     publicEndpoint: process.env.S3_PUBLIC_ENDPOINT || undefined,
+    // Opt-in, and deliberately not inferred from a missing S3_PUBLIC_ENDPOINT:
+    // the common case for an unset public endpoint is that the server and the
+    // browser reach storage by the same name, where presigning is right.
+    proxyStreams: process.env.S3_PROXY_STREAMS === 'true',
     bucket: process.env.S3_BUCKET ?? '',
     region: process.env.S3_REGION || 'us-east-1',
     // Path style is what MinIO and most self-hosted gateways need; AWS and R2
@@ -136,9 +151,13 @@ export function storageConfigReport(config = storageConfig()): StorageConfigRepo
     problems.push(`S3_ENDPOINT must start with http:// or https:// (got "${config.endpoint}")`);
   }
   if (config.publicEndpoint && !/^https?:\/\//.test(config.publicEndpoint)) {
-    problems.push(
-      `S3_PUBLIC_ENDPOINT must start with http:// or https:// (got "${config.publicEndpoint}")`,
-    );
+    const message = `S3_PUBLIC_ENDPOINT must start with http:// or https:// (got "${config.publicEndpoint}")`;
+
+    // Fatal only where the value is used. With S3_PROXY_STREAMS on nothing is
+    // signed against it, so a leftover value must not fail the healthcheck of a
+    // deployment that is serving — but it will bite when the flag is turned off.
+    if (config.proxyStreams) warnings.push(`${message} — unused while S3_PROXY_STREAMS is on`);
+    else problems.push(message);
   }
 
   if (!config.hasCredentials) {
@@ -233,41 +252,52 @@ export interface ObjectEntry {
 }
 
 /**
- * List all objects under a prefix (no delimiter — recurses into subdirectories).
- * Handles S3 pagination automatically.
- * e.g. prefix="roomA/"  →  all .jsonl files in that room across all calls
+ * One page of a listing, for the room and call lists (see `listing.ts`, which
+ * decides how many pages a request may cost).
  *
  * Takes and returns keys *relative to `S3_PREFIX`*, so a caller listing `''`
  * gets the rooms of its own tenant rather than a single folder named after it.
  */
-export async function listObjectsDeep(prefix: string): Promise<ObjectEntry[]> {
-  const results: ObjectEntry[] = [];
-  let token: string | undefined;
-  do {
-    const cmd = new ListObjectsV2Command({
-      Bucket: bucketName(),
-      Prefix: toStorageKey(prefix),
-      ContinuationToken: token,
-    });
-    const res = await s3Client().send(cmd);
-    for (const obj of res.Contents ?? []) {
-      if (!obj.Key) continue;
-      const key = fromStorageKey(obj.Key);
+async function listPage(request: {
+  prefix: string;
+  delimiter?: '/';
+  token?: string;
+  signal?: AbortSignal;
+}): Promise<ListedPage> {
+  const cmd = new ListObjectsV2Command({
+    Bucket: bucketName(),
+    Prefix: toStorageKey(request.prefix),
+    Delimiter: request.delimiter,
+    ContinuationToken: request.token,
+  });
+  const res = await s3Client().send(cmd, { abortSignal: request.signal });
+  return {
+    objects: (res.Contents ?? [])
+      .filter((o) => o.Key)
+      .map((o) => ({ key: fromStorageKey(o.Key!), lastModified: o.LastModified }))
       // The prefix itself can exist as a zero-byte folder marker, which
       // relativizes to nothing and is not an object anybody asked for.
-      if (key === '') continue;
-      results.push({ key, lastModified: obj.LastModified });
-    }
-    token = res.IsTruncated ? res.NextContinuationToken : undefined;
-  } while (token);
-  return results;
+      .filter((o) => o.key !== ''),
+    folders: (res.CommonPrefixes ?? [])
+      .filter((p) => p.Prefix)
+      .map((p) => fromStorageKey(p.Prefix!)),
+    next: res.IsTruncated ? res.NextContinuationToken : undefined,
+  };
 }
+
+const folderLister = createFolderLister(listPage);
+
+/**
+ * The folders directly below a prefix, newest first: rooms for `''`, calls for
+ * `<room>/`. Bounded and shared between callers; see `listing.ts`.
+ */
+export const listFolders = folderLister.folders;
 
 /**
  * List the immediate object keys + metadata under a prefix (single level, with delimiter).
  * e.g. prefix="roomA/call1/"  →  ["roomA/call1/client1.jsonl", ...]
  *
- * Relative to `S3_PREFIX`, like `listObjectsDeep`.
+ * Relative to `S3_PREFIX`, like every key in this module.
  */
 export async function listObjects(prefix: string): Promise<ObjectEntry[]> {
   const cmd = new ListObjectsV2Command({
@@ -280,6 +310,125 @@ export async function listObjects(prefix: string): Promise<ObjectEntry[]> {
     .filter((o) => o.Key)
     .map((o) => ({ key: fromStorageKey(o.Key!), lastModified: o.LastModified }))
     .filter((o) => o.key !== '');
+}
+
+/**
+ * Is there an object under this key? `key` is relative to `S3_PREFIX`.
+ *
+ * Asked before a URL is signed: a signature is a permission to read, and it
+ * is given for an object that exists, not for whatever name a request carries.
+ */
+export async function objectExists(key: string): Promise<boolean> {
+  try {
+    await s3Client().send(new HeadObjectCommand({ Bucket: bucketName(), Key: toStorageKey(key) }));
+    return true;
+  } catch (err) {
+    const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+    if (status === 404 || (err as Error)?.name === 'NotFound') return false;
+    throw err;
+  }
+}
+
+/**
+ * Is this URL segment one we are willing to build a storage key out of?
+ *
+ * A security boundary rather than a tidy-up: room, call and client ids arrive
+ * from the URL, and a segment allowed to contain `/` or `..` reads outside its
+ * call folder — and outside `S3_PREFIX`, which is what a shared bucket relies
+ * on. An allowlist of shape, not a denylist of tricks.
+ */
+export function isPlainKeySegment(value: string): boolean {
+  if (!value || value.length > 200) return false;
+  return !(value.includes('/') || value.includes('\\') || value.includes('..'));
+}
+
+/**
+ * The key of one client's stream, or `undefined` when a segment is not safe.
+ *
+ * Here rather than in the route handlers so the presigning path and the proxy
+ * path cannot disagree about what a client's object is called, or about which
+ * ids are acceptable.
+ */
+export function clientStreamKey(roomId: string, callId: string, clientId: string): string | undefined {
+  if (![roomId, callId, clientId].every(isPlainKeySegment)) return undefined;
+
+  return `${roomId}/${callId}/${clientId}.jsonl`;
+}
+
+/**
+ * Where the browser fetches a client's stream from when `S3_PROXY_STREAMS` is on.
+ *
+ * Relative on purpose: the page's own origin is the one host a visitor is known
+ * to reach, and keeping the fetch there is what lets storage have no public name
+ * at all. Every segment is encoded, so an id cannot inject a path.
+ *
+ * With the sub-path the build is served under in front: the browser resolves a
+ * path that starts with `/` from the root of the host, and under `/stats` the
+ * route is at `/stats/api/…`, not at `/api/…`.
+ */
+export function clientStreamPath(
+  roomId: string,
+  callId: string,
+  clientId: string,
+  basePath: string = BASE_PATH,
+): string {
+  return `${basePath}/api/${[roomId, callId, clientId].map(encodeURIComponent).join('/')}/raw`;
+}
+
+/** One object, as a stream this server can pipe straight to a response. */
+export interface ObjectStream {
+  body: ReadableStream<Uint8Array>;
+  contentType?: string;
+  contentLength?: number;
+  lastModified?: Date;
+  etag?: string;
+}
+
+/**
+ * Read one object through this server, rather than handing out a URL for it.
+ *
+ * The counterpart to `presignGet`, for `S3_PROXY_STREAMS`. Returns a web stream
+ * so a route handler can pass it to `new Response(...)` and never hold the whole
+ * object in memory — a `.jsonl` for a long call is tens of megabytes, and
+ * buffering it here would make a handful of readers a memory problem.
+ *
+ * `key` is relative to `S3_PREFIX`, like everything else in this module.
+ * Throws whatever the SDK throws; a missing object is a `NoSuchKey`.
+ *
+ * `abortSignal` is the request's: a reader who closes the page stops the read
+ * from storage too, and the rest of a large file is not fetched for nobody.
+ */
+export async function getObjectStream(key: string, abortSignal?: AbortSignal): Promise<ObjectStream> {
+  const cmd = new GetObjectCommand({ Bucket: bucketName(), Key: toStorageKey(key) });
+  const res = await s3Client().send(cmd, { abortSignal });
+
+  if (!res.Body) throw new Error(`object has no body [key: ${key}]`);
+
+  return {
+    body: res.Body.transformToWebStream(),
+    contentType: res.ContentType,
+    contentLength: res.ContentLength,
+    lastModified: res.LastModified,
+    etag: res.ETag,
+  };
+}
+
+/**
+ * Did storage say "there is no such object", as opposed to failing to answer?
+ *
+ * The distinction a caller owes its reader: a client that never sent a sample
+ * has no object, and that is a 404. Rejected credentials, a denied read or an
+ * unreachable endpoint are faults of the deployment, and reporting those as
+ * "not found" makes an outage look like an empty call.
+ */
+export function isMissingObject(err: unknown): boolean {
+  const { name, $metadata } = (err ?? {}) as { name?: string; $metadata?: { httpStatusCode?: number } };
+
+  if (name === 'NoSuchKey' || name === 'NotFound') return true;
+
+  // Some gateways set only the status. A missing *bucket* is also a 404, and is
+  // a misconfiguration rather than an absent client.
+  return $metadata?.httpStatusCode === 404 && name !== 'NoSuchBucket';
 }
 
 /**
@@ -315,15 +464,18 @@ export function announceStorageConfig(): void {
   const problems = storageConfigProblems(config);
 
   console.info(
-    '[storage] endpoint=%s bucket=%s prefix=%s region=%s pathStyle=%s credentials=%s presignTtl=%ss%s',
+    '[storage] endpoint=%s bucket=%s prefix=%s region=%s pathStyle=%s credentials=%s streams=%s%s%s',
     config.endpoint ?? '(aws default)',
     config.bucket || '(unset)',
     config.prefix || '(root)',
     config.region,
     config.forcePathStyle,
     config.hasCredentials ? 'env' : 'sdk-chain',
-    config.presignTtl,
+    // Which of the two delivery paths is live is the first thing to know when a
+    // call page will not open, so it is on the line that gets pasted into an issue.
+    config.proxyStreams ? 'proxied' : `presigned presignTtl=${config.presignTtl}s`,
     config.publicEndpoint ? ` publicEndpoint=${config.publicEndpoint}` : '',
+    config.proxyStreams && config.publicEndpoint ? ' (publicEndpoint unused while proxying)' : '',
   );
 
   for (const problem of problems) {

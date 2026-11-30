@@ -4,12 +4,12 @@
 # from the environment at *runtime*, so one image runs against any S3-compatible
 # bucket: a developer's MinIO, staging and production differ by env alone.
 #
-#   docker run --rm -p 3000:3000 --env-file .env.local observertc/stats-dashboard
+#   docker run --rm -p 127.0.0.1:3000:3000 --env-file .env.local observertc/stats-dashboard
 #
 # ...or to build it here:
 #
 #   docker build -t observertc-stats .
-#   docker run --rm -p 3000:3000 --env-file .env.local observertc-stats
+#   docker run --rm -p 127.0.0.1:3000:3000 --env-file .env.local observertc-stats
 #
 # Build-time arguments are limited to what genuinely cannot be deferred (see
 # NEXT_PUBLIC_API_BASE_URL below); credentials are never among them.
@@ -40,6 +40,12 @@ COPY . .
 ARG NEXT_PUBLIC_API_BASE_URL=""
 ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
 
+# The other one: a sub-path to serve under (`/stats`), for an installation with
+# one host name. Empty serves at the root. The paths of the scripts a page loads
+# are written by the build, so this cannot be changed at `docker run`.
+ARG NEXT_PUBLIC_BASE_PATH=""
+ENV NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH}
+
 # Typecheck and the test suite run here so a broken build never becomes an
 # image. Both are offline — the tests read fixtures, not the network.
 RUN npm run typecheck && npm test && npm run build
@@ -58,8 +64,13 @@ LABEL org.opencontainers.image.title="observertc-stats" \
       org.opencontainers.image.vendor="ObserveRTC" \
       org.opencontainers.image.url="https://observertc.org/"
 
+# Carried into the runtime stage for the healthcheck below, which has to ask
+# under the same sub-path the build serves.
+ARG NEXT_PUBLIC_BASE_PATH=""
+
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH} \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
@@ -81,6 +92,8 @@ ENV NODE_ENV=production \
 #   S3_SECRET_ACCESS_KEY    (an instance/task role, a mounted profile)
 #   S3_FORCE_PATH_STYLE   true for MinIO and most self-hosted, false for AWS/R2
 #   S3_PRESIGN_TTL        presigned URL lifetime in seconds, default 900
+#   S3_PROXY_STREAMS      `true` passes sample files through the dashboard
+#                         instead of signing URLs, so storage can stay internal
 ENV S3_BUCKET="" \
     S3_PREFIX="" \
     S3_ENDPOINT="" \
@@ -89,7 +102,8 @@ ENV S3_BUCKET="" \
     S3_ACCESS_KEY_ID="" \
     S3_SECRET_ACCESS_KEY="" \
     S3_FORCE_PATH_STYLE="true" \
-    S3_PRESIGN_TTL="900"
+    S3_PRESIGN_TTL="900" \
+    S3_PROXY_STREAMS=""
 
 # `wget` (busybox, already present) serves the healthcheck — no extra package.
 # Running as the image's existing unprivileged user rather than root.
@@ -109,6 +123,25 @@ COPY --from=build --chown=nextjs:nodejs /app/public ./public
 # somebody else is a redistribution.
 COPY --from=build --chown=nextjs:nodejs /app/LICENSE /app/NOTICE ./
 
+# Who may open the dashboard. Blank means nobody: the container answers 503
+# until these are set, so an installation that forgot them is closed, not open.
+# .env.example explains each one.
+#
+#   AUTH_PUBLIC_URL       required — the address users open, with its sub-path
+#   AUTH_SECRET           required — signs the session cookie, 32+ characters
+#   OIDC_ISSUER           required — the OpenID Connect provider
+#   OIDC_CLIENT_ID        required — this dashboard's client there
+#   OIDC_CLIENT_SECRET    blank for a public client
+#   OIDC_ALLOW_CLAIM      required — the claim that decides who is let in
+#   OIDC_ALLOW_VALUES     required — the values of it that open the door
+ENV AUTH_PUBLIC_URL="" \
+    AUTH_SECRET="" \
+    OIDC_ISSUER="" \
+    OIDC_CLIENT_ID="" \
+    OIDC_CLIENT_SECRET="" \
+    OIDC_ALLOW_CLAIM="" \
+    OIDC_ALLOW_VALUES=""
+
 USER nextjs
 EXPOSE 3000
 
@@ -117,10 +150,10 @@ EXPOSE 3000
 # readiness probe at the deep one instead.
 #
 # The shallow probe fails only on a *fatal* configuration problem — no bucket,
-# or a malformed endpoint. Absent credentials are a warning, not a failure,
+# a malformed endpoint, or a sign-in that is not configured. Absent credentials are a warning, not a failure,
 # because an ECS/EKS task using an instance role sets neither key and is
 # correct; failing on it would restart-loop a container that was serving fine.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 || exit 1
+  CMD wget -qO- "http://127.0.0.1:${PORT}${NEXT_PUBLIC_BASE_PATH}/api/health" >/dev/null 2>&1 || exit 1
 
 CMD ["node", "server.js"]
