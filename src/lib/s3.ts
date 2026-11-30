@@ -394,10 +394,13 @@ export interface ObjectStream {
  *
  * `key` is relative to `S3_PREFIX`, like everything else in this module.
  * Throws whatever the SDK throws; a missing object is a `NoSuchKey`.
+ *
+ * `abortSignal` is the request's: a reader who closes the page stops the read
+ * from storage too, and the rest of a large file is not fetched for nobody.
  */
-export async function getObjectStream(key: string): Promise<ObjectStream> {
+export async function getObjectStream(key: string, abortSignal?: AbortSignal): Promise<ObjectStream> {
   const cmd = new GetObjectCommand({ Bucket: bucketName(), Key: toStorageKey(key) });
-  const res = await s3Client().send(cmd);
+  const res = await s3Client().send(cmd, { abortSignal });
 
   if (!res.Body) throw new Error(`object has no body [key: ${key}]`);
 

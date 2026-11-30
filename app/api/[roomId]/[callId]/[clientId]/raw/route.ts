@@ -24,20 +24,25 @@ export const dynamic = 'force-dynamic';
  * for deployments where storage has no name the browser can reach: it is the
  * URL that route hands out when proxying is on.
  *
- * It exists unconditionally rather than behind the flag, because a reader that
- * already holds a proxied URL should keep working across a restart with the flag
- * off — the flag decides what is *advertised*, not what is permitted. What
- * bounds it instead is `S3_PREFIX` and the segment check above: nothing outside
- * the configured folder is reachable through here.
+ * It answers only where `S3_PROXY_STREAMS` is on. An installation on presigned
+ * URLs has decided how its files leave storage, and does not get a second way
+ * to them without deciding on it. A reader who still holds a proxied path after
+ * the flag went off gets a 404, and the next look at the locator route gives a
+ * presigned URL. Beyond the flag, `S3_PREFIX` and the segment check bound it:
+ * nothing outside the configured folder is reachable through here.
  *
  * And the session: the bytes are the participants', so the route is guarded like
  * every other one under `app/api/`. A path handed out by the sibling route is
  * not a permission of its own, unlike a presigned URL.
  */
 export const GET = guarded(async (
-  _req: Request,
+  request: Request,
   { params }: { params: Promise<{ roomId: string; callId: string; clientId: string }> },
 ) => {
+  if (!storageConfig().proxyStreams) {
+    return NextResponse.json({ success: false, error: 'Not enabled.' }, { status: 404 });
+  }
+
   const { roomId, callId, clientId } = await params;
   // Shared with the route that hands out this URL, so the two cannot disagree
   // about which ids are acceptable or what the object is called. A refusal here
@@ -49,7 +54,7 @@ export const GET = guarded(async (
   }
 
   try {
-    const object = await getObjectStream(key);
+    const object = await getObjectStream(key, request.signal);
 
     return new Response(object.body, {
       headers: {
@@ -60,13 +65,21 @@ export const GET = guarded(async (
         ...(object.contentLength !== undefined && { 'content-length': String(object.contentLength) }),
         ...(object.etag && { etag: object.etag }),
         ...(object.lastModified && { 'last-modified': object.lastModified.toUTCString() }),
-        // A stored session never changes, so it is worth caching — but `private`,
-        // because this is served from an origin that may sit behind a shared
-        // proxy and the object itself is not public.
-        'cache-control': 'private, max-age=300',
+        // Never shown as a page of its own, and never guessed to be something
+        // else: the text in it is the participants'.
+        'content-disposition': 'attachment',
+        'x-content-type-options': 'nosniff',
+        // Not kept, by a shared proxy or by the browser. A copy in the browser's
+        // cache is still there after the sign-out, and the address alone would
+        // open it for whoever sits at that browser next.
+        'cache-control': 'private, no-store',
       },
     });
   } catch (err) {
+    // The reader went away while storage was still answering. Nobody is there
+    // to read a status, and it is not a fault of storage to log.
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+
     // A 404 is an ordinary state here — a client that never sent a sample has no
     // object — so it is not logged, and it is the only thing answered as 404.
     if (isMissingObject(err)) {
