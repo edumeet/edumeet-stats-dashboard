@@ -14,8 +14,8 @@ import { runInFolder } from './scope.ts';
  * skips it. What a room owner may read:
  *
  * - the room list, filtered to their rooms (`filterListing`);
- * - the ended calls of their rooms that can be shown to have begun since the
- *   room was created (`callStart`): a call any object of which is older than
+ * - the ended calls of their rooms that began, by the media node's clock,
+ *   after the room was created (`callStart`; needs parts): a call any object of which is older than
  *   the room was somebody else's, under a name that was free then;
  * - always redacted: addresses masked, device names removed (`redact.ts`).
  *
@@ -73,25 +73,25 @@ async function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * When this call began, as far as it can be shown, or `null` when it cannot:
- * read in the call's own scope. A call shown to a room owner must be shown to
- * have begun after the room was created; what cannot be shown is not shown.
+ * When this call began, by the media node's clock, or `null` when that is not
+ * known: read in the call's own scope. A call shown to a room owner must have
+ * begun after the room was created; when that is not known, it is not shown.
  *
  * - It has ended: there is a call summary (written when the call closes on a
- *   media node), and each summary has a `startedAt`. A call still running, or
- *   a summary without its start, says nothing of when the call began.
- * - Every client file has a start: a part's name (`<clientId>~<ms>.jsonl`), or
- *   its client in a summary. A file of somebody the summaries do not know,
- *   from before a restart for instance, could be older than all of them.
- * - Then the earliest of all these, and of when any object was stored.
- *
- * Today's media node leaves `startedAt` out of many summaries, so many ended
- * calls are not shown to room owners either. Tenant admins see them all.
+ *   media node). While it runs, the first part of somebody who joined early
+ *   may not be stored yet.
+ * - Every client file names its start: `<clientId>~<ms>.jsonl`, as the media
+ *   node names parts (`--samplesPartMinutes`). A file without, uploaded whole
+ *   when its client left, has no start but the participant's own clock: a
+ *   summary's `startedAt` comes from there too, and real files begin up to an
+ *   hour and a half before it. So without parts, no call is shown to room
+ *   owners.
+ * - Then the earliest of these starts, of any `startedAt`, and of when any
+ *   object was stored.
  */
 async function callStart(prefix: string): Promise<number | null> {
   let oldest = Infinity;
   const summaries: string[] = [];
-  const clientFiles: string[] = [];
   let token: string | undefined;
   let pages = 0;
   do {
@@ -103,8 +103,13 @@ async function callStart(prefix: string): Promise<number | null> {
       const at = o.LastModified?.getTime() ?? -Infinity;
       if (at < oldest) oldest = at;
       const name = o.Key?.split('/').at(-1) ?? '';
-      if (isCallSummaryName(name)) summaries.push(o.Key!);
-      else if (name.endsWith('.jsonl')) clientFiles.push(name);
+      if (isCallSummaryName(name)) {
+        summaries.push(o.Key!);
+      } else if (name.endsWith('.jsonl')) {
+        const part = PART_START.exec(name);
+        if (!part) return null;
+        if (Number(part[1]) < oldest) oldest = Number(part[1]);
+      }
     }
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
     pages += 1;
@@ -113,27 +118,14 @@ async function callStart(prefix: string): Promise<number | null> {
   // More than the pages read, no summary, or more summaries than are read.
   if (token || summaries.length === 0 || summaries.length > MAX_SUMMARIES) return null;
 
-  const known = new Set<string>();
   for (const key of summaries) {
-    let summary: ReturnType<typeof normalizeCallSummary>;
     try {
       const obj = await s3Client().send(new GetObjectCommand({ Bucket: bucketName(), Key: key }));
       const parsed = JSON.parse((await obj.Body?.transformToString()) ?? 'null') as unknown;
-      summary = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? normalizeCallSummary(parsed) : null;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const startedAt = normalizeCallSummary(parsed)?.startedAt;
+      if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt < oldest) oldest = startedAt;
     } catch {
-      return null;
-    }
-    const startedAt = summary?.startedAt;
-    if (!summary || typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null;
-    if (startedAt < oldest) oldest = startedAt;
-    for (const id of Object.keys(summary.clients ?? {})) known.add(id);
-  }
-
-  for (const name of clientFiles) {
-    const part = PART_START.exec(name);
-    if (part) {
-      if (Number(part[1]) < oldest) oldest = Number(part[1]);
-    } else if (!known.has(name.slice(0, -'.jsonl'.length))) {
       return null;
     }
   }

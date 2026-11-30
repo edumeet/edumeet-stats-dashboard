@@ -35,11 +35,14 @@ const VERSION_KEYS = new Set(['version', 'userAgent', 'tlsVersion', 'browserVers
 /** Deeper than this, nothing is passed on: no sample nests so far. */
 const MAX_DEPTH = 64;
 
+/** An IPv4 address alone, as an address field holds it. */
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/;
 /**
- * IPv4, wherever it stands: after a letter, a `_` or a `:` too. Not inside a
- * longer dotted number (1.2.3.4.5 is no address).
+ * Four dotted numbers or more, wherever they stand: after a letter, a `_`, a
+ * `:` or a dot, and with more after them (`81.166.12.34.5000`). All of them
+ * are cut to the first two; a version number in free text loses its end.
  */
-const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.?\d)/g;
+const DOTTED = /(\d+)\.(\d+)(?:\.\d+){2,}/g;
 const IPV6 = /^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}$/i;
 /** IPv6 ending in dotted IPv4: `::ffff:81.166.12.34`, `64:ff9b::1.2.3.4`. */
 const IPV6_MIXED = /(?<![0-9a-f:])((?:[0-9a-f]{0,4}:){2,7})(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.?\d)/gi;
@@ -59,7 +62,7 @@ function maskIpv6(value: string): string {
 /** One address, masked: `a.b.x.x`, the first four IPv6 groups, `x.local` for an mDNS name. */
 export function maskAddress(value: string): string {
   const v = value.trim();
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return v.replace(IPV4, '$1.$2.x.x');
+  if (IPV4.test(v)) return v.replace(IPV4, '$1.$2.x.x');
   if (IPV6.test(v)) return maskIpv6(v);
   if (/^\[[0-9a-f:]+\](:\d+)?$/i.test(v)) return `[${maskIpv6(v.slice(1, v.indexOf(']')))}]${v.slice(v.indexOf(']') + 1)}`;
   if (/\.local$/i.test(v)) return 'x.local';
@@ -78,7 +81,8 @@ export function maskAddress(value: string): string {
 function maskHexRun(run: string, offset: number, text: string): string {
   if (!run.includes('::') && run.split(':').length < 6) return run;
   // The IPv6 half of a mixed address: masked whole, with its IPv4 half, next.
-  if (/^\.\d/.test(text.slice(offset + run.length, offset + run.length + 2))) return run;
+  // Only when an address follows: three more numbers, and nothing dotted after.
+  if (/:\d{1,3}$/.test(run) && /^(\.\d{1,3}){3}(?!\.?\d)/.test(text.slice(offset + run.length))) return run;
   const groups = run.split(':');
   const oneAddress = groups.length <= 8 && run.split('::').length <= 2 && groups.every((g) => g.length <= 4);
   return oneAddress ? maskIpv6(run) : `${groups.slice(0, 4).join(':')}::x`;
@@ -92,7 +96,7 @@ function maskInText(value: string): string {
     .replace(IPV6_MIXED, (_m, prefix: string, a: string, b: string) =>
       IPV4_IN_IPV6.test(prefix) ? `${prefix}${a}.${b}.x.x` : maskIpv6(`${prefix}0:0`),
     )
-    .replace(IPV4, '$1.$2.x.x');
+    .replace(DOTTED, '$1.$2.x.x');
 }
 
 /** Would a room owner see this text changed? Then it cannot name a room for them. */
@@ -128,7 +132,8 @@ function walk(value: unknown, parentKey: string | undefined, depth = 0): unknown
         out[key] = maskAddress(item);
         continue;
       }
-      out[key] = VERSION_KEYS.has(key) && typeof item === 'string' ? item : walk(item, key, depth + 1);
+      // Keys too: a map may be keyed by address.
+      out[maskInText(key)] = VERSION_KEYS.has(key) && typeof item === 'string' ? item : walk(item, key, depth + 1);
     }
     return out;
   }

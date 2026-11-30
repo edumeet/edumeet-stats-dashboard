@@ -133,11 +133,11 @@ folder of the host it was given on, and nothing else:
   rooms since each room was created, with display names but with network
   addresses masked (`192.168.x.x`) and device names removed. Calls from before
   a room was created were somebody else's, under a name that was free then.
-  A call is shown only once it can be shown to have begun after that: it has
-  ended (a call summary is written), every summary says when it began, and
-  every client file is known to a summary or names its start (parts). Running
-  calls are not shown to room owners, nor ended calls whose summary lacks
-  `startedAt` (the media node leaves it out when no client reported joining).
+  A call is shown only once it has ended (a call summary is written) and
+  every client file names its start by the media node's clock, as parts do
+  (`--samplesPartMinutes` on the media node). Without parts, a client file is
+  stored whole and its only start is the participant's own clock, which can
+  be off by hours; such calls, and running calls, are not shown to room owners.
   The shared `unknown-room` folder and room names that look like addresses
   are never a room owner's. See `src/edumeet/roomOwners.ts` and
   `src/edumeet/redact.ts`;

@@ -292,8 +292,16 @@ await check('addresses inside text: IPv4 in IPv6, after a word, a colon or an un
   assert.equal(out.c, 'peer=81.166.x.x:5000');
   assert.doesNotMatch(JSON.stringify(out), IP_SHAPED);
   assert.doesNotMatch(out.a, /3:4:5:6/);
-  // Not addresses: a clock time, a dotted number of five parts.
-  assert.deepEqual(redact({ t: '12:34:56', n: '1.2.3.4.5' }), { t: '12:34:56', n: '1.2.3.4.5' });
+  // Dotted runs longer than an address, an IPv6 address followed by a number, a key.
+  const more = redact({
+    port: 'at 81.166.12.34.5000',
+    dot: 'v.81.166.12.34',
+    six: '2001:db8:1:2:3:4:5:6.5',
+    byAddress: { '81.166.12.34': 1 },
+  }) as Record<string, unknown>;
+  assert.doesNotMatch(JSON.stringify(more), /166\.12|3:4:5:6/);
+  // Not addresses: a clock time, three dotted numbers.
+  assert.deepEqual(redact({ t: '12:34:56', n: '2026.11.30' }), { t: '12:34:56', n: '2026.11.30' });
 });
 
 await check('versions are kept by exact field name only', () => {
@@ -327,24 +335,27 @@ console.log('\nthrough guarded()');
 const ROOM_CREATED = Date.parse('2026-11-30T10:00:00Z');
 const summary = (startedAt: number, clientIds: string[]) => JSON.stringify({ callId: 'x', startedAt, endedAt: startedAt + 1000, clients: { clientIds } });
 let storageRequests = 0;
+/** A part begun after the room was created. */
+const PART = `c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`;
 const OBJECTS: Record<string, { body: string; at: string }> = {
   'a.test/room-1/old-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-29T10:00:00Z' },
-  'a.test/room-1/new-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  [`a.test/room-1/new-call/c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/new-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   // Ended, with parts only: each part's name says when it began.
   [`a.test/room-1/parts-call/c1~${Date.parse('2026-11-30T10:40:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/parts-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:40:00Z'), []), at: '2026-11-30T11:00:00Z' },
   // Still running: no summary yet, so when it began is not known.
   'a.test/room-1/running-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
-  // Ended, but the summary does not say when it began; or is no summary at all.
-  'a.test/room-1/nostart-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  // Ended, with parts, the summary without startedAt: the parts' names are enough.
+  [`a.test/room-1/nostart-call/c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/nostart-call/call-summary-s1.json': { body: JSON.stringify({ callId: 'x', clients: { clientIds: ['c1'] }, endedAt: 1 }), at: '2026-11-30T11:00:00Z' },
-  'a.test/room-1/null-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  // A summary that is no summary.
+  [`a.test/room-1/null-call/c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/null-call/call-summary-s1.json': { body: 'null', at: '2026-11-30T11:00:00Z' },
-  // A client file of somebody no summary knows: it could be older than all of them.
-  'a.test/room-1/stranger-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
-  'a.test/room-1/stranger-call/c9.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
-  'a.test/room-1/stranger-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
+  // A whole file, without a start in its name: even one the summary lists. Its
+  // start is the participant's clock, and the summary's startedAt is too.
+  'a.test/room-1/whole-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/whole-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   'a.test/room-2/x-call/c1.jsonl': { body: '{}\n', at: '2026-11-30T11:00:00Z' },
   // Uploaded after the room was created, but begun before: by its summary, or by a part's name.
   'a.test/room-1/spanning-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
@@ -414,8 +425,8 @@ const FULL: ManagementSession = { sub: 'management:2', name: 'Ann', host: 'a.tes
 const listRooms = guarded(async () => Response.json((await listFolders('')).entries.map((e) => e.id)));
 // As app/api/[roomId]/route.ts answers.
 const listCalls = guarded(async (_r: Request, ctx: { room: string }) => Response.json({ success: true, calls: (await listFolders(`${ctx.room}/`)).entries }));
-const raw = guarded(async (_r: Request, ctx: { room: string; call: string }) => {
-  const object = await getObjectStream(`${ctx.room}/${ctx.call}/c1.jsonl`);
+const raw = guarded(async (_r: Request, ctx: { room: string; call: string; file?: string }) => {
+  const object = await getObjectStream(`${ctx.room}/${ctx.call}/${ctx.file ?? 'c1.jsonl'}`);
   return new Response(object.body, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8' } });
 });
 const peek = guarded(async (_r: Request, ctx: { key: string }) => Response.json(await listObjects(ctx.key)));
@@ -426,7 +437,7 @@ try {
     await withEnv(ENV, async () => {
       const cookie = await cookieFor(OWNER);
       assert.deepEqual(await (await listRooms(req('/api', cookie), {})).json(), ['room-1']);
-      assert.deepEqual(((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id).sort(), ['new-call', 'parts-call']);
+      assert.deepEqual(((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id).sort(), ['new-call', 'nostart-call', 'parts-call']);
       const full = await cookieFor(FULL);
       assert.deepEqual((await (await listRooms(req('/api', full), {})).json() as string[]).sort(), ['room-1', 'room-2']);
     });
@@ -451,13 +462,12 @@ try {
     });
   });
 
-  await check('a call still running, without a start, or with a client nobody knows, is not found', async () => {
+  await check('a call still running, with a broken summary, or with a file that does not name its start, is not found', async () => {
     await withEnv(ENV, async () => {
       const cookie = await cookieFor(OWNER);
-      for (const call of ['running-call', 'nostart-call', 'null-call', 'stranger-call']) {
+      for (const call of ['running-call', 'null-call', 'whole-call']) {
         assert.equal((await raw(req(`/api/room-1/${call}/c1/raw`, cookie), { room: 'room-1', call })).status, 404, call);
       }
-      assert.equal((await raw(req('/api/room-1/new-call/c1/raw', cookie), { room: 'room-1', call: 'new-call' })).status, 200);
     });
   });
 
@@ -465,10 +475,10 @@ try {
     await withEnv(ENV, async () => {
       const cookie = await cookieFor({ ...OWNER, sub: 'management:4' });
       // A call not checked before: two requests, one listing and one summary read.
-      OBJECTS['a.test/room-1/fresh-call/c1.jsonl'] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+      OBJECTS[`a.test/room-1/fresh-call/${PART}`] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
       OBJECTS['a.test/room-1/fresh-call/call-summary-s1.json'] = { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' };
       const before = storageRequests;
-      const both = await Promise.all([1, 2].map(() => raw(req('/api/room-1/fresh-call/c1/raw', cookie), { room: 'room-1', call: 'fresh-call' })));
+      const both = await Promise.all([1, 2].map(() => raw(req('/api/room-1/fresh-call/c1/raw', cookie), { room: 'room-1', call: 'fresh-call', file: PART })));
       assert.deepEqual(both.map((r) => r.status), [200, 200]);
       // Two checks would be four; the two reads of the file itself are two.
       assert.equal(storageRequests - before, 4);
@@ -493,11 +503,11 @@ try {
 
   await check('the owner\'s client file is redacted; the full view gets it as stored', async () => {
     await withEnv(ENV, async () => {
-      const owner = await (await raw(req('/api/room-1/new-call/c1/raw', await cookieFor(OWNER)), { room: 'room-1', call: 'new-call' })).text();
+      const owner = await (await raw(req('/api/room-1/new-call/c1/raw', await cookieFor(OWNER)), { room: 'room-1', call: 'new-call', file: PART })).text();
       assert.match(owner, /Ann Smith/);
       assert.doesNotMatch(owner, IP_SHAPED);
       assert.doesNotMatch(owner, /Logitech|FaceTime/);
-      const full = await (await raw(req('/api/room-1/new-call/c1/raw', await cookieFor(FULL)), { room: 'room-1', call: 'new-call' })).text();
+      const full = await (await raw(req('/api/room-1/new-call/c1/raw', await cookieFor(FULL)), { room: 'room-1', call: 'new-call', file: PART })).text();
       assert.equal(full, `${JSON.stringify(SAMPLE)}\n`);
     });
   });
