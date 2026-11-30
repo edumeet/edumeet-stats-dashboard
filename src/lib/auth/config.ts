@@ -216,7 +216,7 @@ function readManagementConfig(env: Env, buildBasePath: string): AuthConfig {
 
   // The settings of the other sign-in. Left in place they would suggest that a
   // provider or one public address still matters, and neither does here.
-  for (const name of ['AUTH_PUBLIC_URL', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES']) {
+  for (const name of ['AUTH_PUBLIC_URL', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_SCOPE', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES']) {
     if (value(name)) problems.push(`${name} is for the OIDC sign-in; remove it with AUTH_MODE=management`);
   }
 

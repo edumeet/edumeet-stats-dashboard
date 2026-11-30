@@ -59,7 +59,7 @@ function settings(env: Record<string, string | undefined> = {}): ManagementSetti
 
 const ENV_KEYS = [
   'AUTH_DISABLED', 'AUTH_MODE', 'AUTH_SECRET', 'MGMT_URL', 'AUTH_PUBLIC_URL', 'AUTH_SESSION_TTL',
-  'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES',
+  'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_SCOPE', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES',
   'S3_BUCKET', 'S3_ENDPOINT', 'S3_PREFIX', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_FORCE_PATH_STYLE',
   'S3_PROXY_STREAMS',
 ];
@@ -117,7 +117,7 @@ await check('presigned URLs are refused: they would outlive the session', () => 
 });
 
 await check('both sign-ins configured is a mistake, whichever mode is named', () => {
-  for (const name of ['AUTH_PUBLIC_URL', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES']) {
+  for (const name of ['AUTH_PUBLIC_URL', 'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_SCOPE', 'OIDC_ALLOW_CLAIM', 'OIDC_ALLOW_VALUES']) {
     assert.equal(read({ ...GOOD, [name]: 'x' }).mode, 'misconfigured', name);
   }
   const oidc = {
