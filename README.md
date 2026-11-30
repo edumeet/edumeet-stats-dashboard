@@ -93,7 +93,8 @@ OIDC_ALLOW_VALUES=stats-viewer
   or not and nothing else.
 - A presigned URL for a client's sample file works without a session until it
   expires (`S3_PRESIGN_TTL`, 15 minutes). It is made for a signed-in user only,
-  and only for a sample file that exists.
+  and only for a sample file that exists. With `S3_PROXY_STREAMS=true` there are
+  no such URLs: the files come through the dashboard, with the session.
 - One dashboard shows one bucket, or one `S3_PREFIX` of it, to everybody who
   passes the rule. For tenants that must not see each other's meetings, run one
   dashboard per prefix, each with its own rule.
@@ -286,7 +287,8 @@ GET /api                                    list roomIds
 GET /api/session                            who is signed in
 GET /api/:roomId                            list callIds in a room
 GET /api/:roomId/:callId                    list clientIds, routerIds *and sfuIds* in a call
-GET /api/:roomId/:callId/:clientId          return direct storage URL for the .jsonl file
+GET /api/:roomId/:callId/:clientId          return where to fetch the .jsonl file from
+GET /api/:roomId/:callId/:clientId/raw      the .jsonl file itself (only with S3_PROXY_STREAMS=true)
 GET /api/:roomId/:callId/call-summary       every call summary in the folder, merged
 GET /api/:roomId/:callId/object/:name       one call-folder object, raw
 GET /api/:roomId/:callId/router/:routerId   mediasoup router sample
@@ -440,6 +442,7 @@ differ by environment alone. `.env.example` documents every variable.
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Omit to use the SDK's credential chain (an instance role, a mounted profile) |
 | `S3_FORCE_PATH_STYLE` | `true` for MinIO and most self-hosted gateways, `false` for AWS and R2 |
 | `S3_PRESIGN_TTL` | Presigned URL lifetime in seconds. Default 900 |
+| `S3_PROXY_STREAMS` | `true` passes sample files through the dashboard instead of signing URLs. Default `false` |
 | `AUTH_*` / `OIDC_*` | **Required.** The sign-in, see [Who may open it](#who-may-open-it) |
 | `PORT` / `HOSTNAME` | Default `3000` / `0.0.0.0` |
 
@@ -461,11 +464,52 @@ is `http://localhost:9000`. Signing against the server's own endpoint hands the
 browser a host it cannot resolve. Set this when the two names differ, leave it
 unset when they do not.
 
-**`NEXT_PUBLIC_API_BASE_URL` is the one setting that is not runtime-configurable.**
-`NEXT_PUBLIC_*` values are inlined into the browser bundle at build time, so
-changing it needs a rebuild (`--build-arg`). Its default — empty, meaning the
-same origin as the page — is what almost every deployment wants, which is why it
-is the default rather than something to configure.
+**With `S3_PROXY_STREAMS=true` the browser never talks to storage.** A presigned
+URL needs storage to be reachable from wherever the operator sits, and it works
+for anybody who gets hold of it until it expires. Where storage runs next to the
+dashboard on an internal network, as in an eduMEET installation, set
+`S3_PROXY_STREAMS=true`: the sample files are then streamed through
+`GET /api/:roomId/:callId/:clientId/raw`, behind the sign-in like every
+other route, and `S3_PUBLIC_ENDPOINT` and `S3_PRESIGN_TTL` are not used.
+Without the setting that route answers 404. The
+cost is that the files, which can be many megabytes, pass through the dashboard.
+
+**`NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_BASE_PATH` are the two settings
+that are not runtime-configurable.** `NEXT_PUBLIC_*` values are inlined into the
+browser bundle at build time, so changing one needs a rebuild (`--build-arg`).
+The default of the first — empty, meaning the same origin as the page — is what
+almost every deployment wants, which is why it is the default rather than
+something to configure.
+
+### Under a sub-path
+
+An installation with one host name can serve the dashboard under a path of it,
+next to its other services:
+
+```bash
+docker build --build-arg NEXT_PUBLIC_BASE_PATH=/stats -t observertc-stats .
+```
+
+Pages, static files, the API and the sign-in then all live under `/stats`, and
+nothing is served outside it. `AUTH_PUBLIC_URL` must end in the same path
+(`https://meet.example.org/stats`); if it does not, the container says so in its
+log and answers 503. The proxy in front passes the path on as it is:
+
+```nginx
+# Exactly /stats and what lies below it. A plain `location /stats` would also
+# take /statistics, which on an eduMEET host is somebody's meeting room.
+location = /stats {
+    proxy_pass http://stats-dashboard:3000;
+    proxy_set_header Host $host;
+}
+location ^~ /stats/ {
+    proxy_pass http://stats-dashboard:3000;
+    proxy_set_header Host $host;
+}
+```
+
+On an eduMEET host the sub-path takes one room name away: a room called
+`stats` can no longer be opened.
 
 ### Health
 
