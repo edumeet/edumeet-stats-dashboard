@@ -47,11 +47,6 @@ export async function loadClientPane(
   if (texts.length === 0) return false;
   // Joined even when there is one: a file cut off in a line keeps its whole lines.
   const statsJsonl = joinParts(texts);
-  // The download offers what is shown: one file, or the parts joined.
-  const downloadUrl =
-    statsRes.stats.length === 1
-      ? resolveStreamUrl(statsRes.stats[0].signedUrl)
-      : URL.createObjectURL(new Blob([statsJsonl], { type: 'application/x-ndjson' }));
 
   let statsData: ClientSample[] | null = null;
   try {
@@ -61,6 +56,13 @@ export async function loadClientPane(
   }
 
   if (signal?.aborted) return false;
+  // The download offers what is shown: one file, or the parts joined. A joined
+  // file is a `blob:` URL the pane owns and releases (src/stores/paneStore.ts),
+  // made only now that nothing can stop the pane from taking it.
+  const downloadUrl =
+    statsRes.stats.length === 1
+      ? resolveStreamUrl(statsRes.stats[0].signedUrl)
+      : URL.createObjectURL(new Blob([statsJsonl], { type: 'application/x-ndjson' }));
   usePaneStore.getState().addPane(clientId, statsData, downloadUrl);
   return true;
 }
