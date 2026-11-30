@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { guarded } from '@/lib/auth/guard';
 import { clientStreamKey, getObjectStream, isMissingObject, storageConfig } from '@/lib/s3';
 
 /**
@@ -28,11 +29,15 @@ export const dynamic = 'force-dynamic';
  * off — the flag decides what is *advertised*, not what is permitted. What
  * bounds it instead is `S3_PREFIX` and the segment check above: nothing outside
  * the configured folder is reachable through here.
+ *
+ * And the session: the bytes are the participants', so the route is guarded like
+ * every other one under `app/api/`. A path handed out by the sibling route is
+ * not a permission of its own, unlike a presigned URL.
  */
-export async function GET(
+export const GET = guarded(async (
   _req: Request,
   { params }: { params: Promise<{ roomId: string; callId: string; clientId: string }> },
-) {
+) => {
   const { roomId, callId, clientId } = await params;
   // Shared with the route that hands out this URL, so the two cannot disagree
   // about which ids are acceptable or what the object is called. A refusal here
@@ -76,4 +81,4 @@ export async function GET(
 
     return NextResponse.json({ success: false, error: 'Storage did not answer.' }, { status: 502 });
   }
-}
+});

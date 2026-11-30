@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { clientStreamKey, clientStreamPath, presignGet, storageConfig } from '@/lib/s3';
+import { guarded } from '@/lib/auth/guard';
+import { keySegments } from '@/lib/keys';
+import { clientStreamKey, clientStreamPath, objectExists, presignGet, storageConfig } from '@/lib/s3';
 
 /**
  * Never prerendered.
@@ -28,16 +30,26 @@ export const dynamic = 'force-dynamic';
  * resolves against the page's origin, so nothing downstream has to know which
  * mode is on. The field name is now a slight lie in proxy mode; renaming it is a
  * breaking change to a response shape for no behavioural gain.
+ *
+ * A signed URL is a permission to read that works without a session until it
+ * expires. So it is made only for a signed-in caller, and only for the sample
+ * file of a client that exists: three plain segments and a fixed extension,
+ * never a key taken from the request as it came.
  */
-export async function GET(
+export const GET = guarded(async (
   _req: Request,
   { params }: { params: Promise<{ roomId: string; callId: string; clientId: string }> },
-) {
-  const { roomId, callId, clientId } = await params;
+) => {
+  const raw = await params;
+  const segments = keySegments(raw.roomId, raw.callId, raw.clientId);
+  if (!segments) return NextResponse.json({ stats: [] }, { status: 400 });
+  const [roomId, callId, clientId] = segments;
   try {
     const key = clientStreamKey(roomId, callId, clientId);
 
     if (!key) return NextResponse.json({ stats: [] }, { status: 400 });
+
+    if (!(await objectExists(key))) return NextResponse.json({ stats: [] }, { status: 404 });
 
     if (storageConfig().proxyStreams) {
       return NextResponse.json({
@@ -51,4 +63,4 @@ export async function GET(
     console.error('[api/clientId]', err);
     return NextResponse.json({ stats: [] }, { status: 500 });
   }
-}
+});
