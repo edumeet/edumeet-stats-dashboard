@@ -90,12 +90,18 @@ export function managementCookie(settings: ManagementSettings, site: RequestHost
  * page waits for a click instead of signing in on its own with the eduMEET
  * token, which is still in the browser: otherwise the next visit to the
  * dashboard would undo the sign-out. It says nothing about anybody.
+ *
+ * Unlike the session cookie it is `SameSite=Lax`: a link from another site to
+ * the dashboard must find it too, or that visit signs in on its own. And it is
+ * kept across browser restarts (400 days, the longest browsers allow), for the
+ * same reason: the eduMEET token survives them in the browser's storage.
  */
 export const SIGNED_OUT_COOKIE = 'stats_signed_out';
+const SIGNED_OUT_MAX_AGE = 400 * 24 * 60 * 60;
 
 export function signedOutCookie(settings: ManagementSettings, site: RequestHost, on: boolean): string {
-  const parts = [`${SIGNED_OUT_COOKIE}=${on ? '1' : ''}`, `Path=${settings.basePath || '/'}`, 'HttpOnly', 'SameSite=Strict'];
-  if (!on) parts.push('Max-Age=0');
+  const parts = [`${SIGNED_OUT_COOKIE}=${on ? '1' : ''}`, `Path=${settings.basePath || '/'}`, 'HttpOnly', 'SameSite=Lax'];
+  parts.push(`Max-Age=${on ? SIGNED_OUT_MAX_AGE : 0}`);
   if (!site.loopback) parts.push('Secure');
   return parts.join('; ');
 }

@@ -52,7 +52,7 @@ export function signinPage({ basePath, returnTo, auto, nonce }: SigninPageOption
 </head>
 <body><main>
 <h1>Call quality dashboard</h1>
-<p id="message">Sign in with your eduMEET account. Tenant administrators see the calls of their own sites.</p>
+<p id="message" role="status" aria-live="polite">Sign in with your eduMEET account. Tenant administrators see the calls of their own sites.</p>
 <p><button id="go" type="button">Sign in</button> <a id="home" href="/" hidden>Open eduMEET</a></p>
 </main>
 <script nonce="${escapeHtml(nonce)}">

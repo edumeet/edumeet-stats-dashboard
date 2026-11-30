@@ -48,7 +48,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 }
 
 const SECRET = 'a-secret-of-at-least-thirty-two-characters';
-const GOOD = { AUTH_MODE: 'management', AUTH_SECRET: SECRET, MGMT_URL: 'http://edumeet-management-server:3030' };
+const GOOD = { AUTH_MODE: 'management', AUTH_SECRET: SECRET, MGMT_URL: 'http://edumeet-management-server:3030', S3_PROXY_STREAMS: 'true' };
 
 function settings(env: Record<string, string | undefined> = {}): ManagementSettings {
   const config = read({ ...GOOD, ...env });
@@ -104,6 +104,14 @@ await check('without MGMT_URL or the secret it is closed, not open', () => {
   assert.equal(read({ ...GOOD, AUTH_SECRET: 'short' }).mode, 'misconfigured');
   assert.equal(read({ ...GOOD, MGMT_URL: 'ftp://x' }).mode, 'misconfigured');
   assert.equal(read({ ...GOOD, MGMT_URL: 'http://u:p@x' }).mode, 'misconfigured');
+});
+
+await check('presigned URLs are refused: they would outlive the session', () => {
+  for (const streams of [undefined, 'false', 'TRUE']) {
+    const config = read({ ...GOOD, S3_PROXY_STREAMS: streams });
+    assert.equal(config.mode, 'misconfigured', String(streams));
+    assert.match((config as { problems: string[] }).problems.join(';'), /S3_PROXY_STREAMS/);
+  }
 });
 
 await check('both sign-ins configured is a mistake, whichever mode is named', () => {
@@ -360,8 +368,9 @@ await check('the cookie: host-only, under the sub-path, Secure except on this co
 await check('"Sign out" leaves a marker that stops the automatic sign-in, and the next sign-in clears it', () => {
   const s = settings();
   const site = requestHost('a.test')!;
-  assert.equal(signedOutCookie(s, site, true), 'stats_signed_out=1; Path=/stats; HttpOnly; SameSite=Strict; Secure');
-  assert.equal(signedOutCookie(s, site, false), 'stats_signed_out=; Path=/stats; HttpOnly; SameSite=Strict; Max-Age=0; Secure');
+  // Lax, so a link from another site finds it; kept across browser restarts, like the eduMEET token.
+  assert.equal(signedOutCookie(s, site, true), 'stats_signed_out=1; Path=/stats; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure');
+  assert.equal(signedOutCookie(s, site, false), 'stats_signed_out=; Path=/stats; HttpOnly; SameSite=Lax; Max-Age=0; Secure');
   assert.equal(isSignedOut(new Headers({ cookie: 'x=1; stats_signed_out=1' })), true);
   assert.equal(isSignedOut(new Headers({ cookie: 'stats_signed_out=' })), false);
   assert.equal(isSignedOut(new Headers({})), false);

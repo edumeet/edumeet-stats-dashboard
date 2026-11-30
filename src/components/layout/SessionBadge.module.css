@@ -51,6 +51,16 @@ a.signOut {
   color: var(--text-secondary);
 }
 
+/* Heard, not seen: the timer itself shows the same. */
+.announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .timerWarn {
   color: var(--color-accent-2-300);
   font-weight: 600;

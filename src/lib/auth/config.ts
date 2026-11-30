@@ -220,6 +220,13 @@ function readManagementConfig(env: Env, buildBasePath: string): AuthConfig {
     if (value(name)) problems.push(`${name} is for the OIDC sign-in; remove it with AUTH_MODE=management`);
   }
 
+  // A presigned URL stays valid for S3_PRESIGN_TTL whatever happens to the
+  // session it was made for: past its end, past a role taken away. Through the
+  // dashboard every read is checked against the session of that moment.
+  if (value('S3_PROXY_STREAMS') !== 'true') {
+    problems.push('S3_PROXY_STREAMS must be true with AUTH_MODE=management: a presigned URL outlives the session');
+  }
+
   let sessionTtl = DEFAULT_MANAGEMENT_SESSION_TTL;
   const rawTtl = value('AUTH_SESSION_TTL');
   if (rawTtl) {

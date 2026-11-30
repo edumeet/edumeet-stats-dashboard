@@ -117,6 +117,7 @@ with one bucket for all tenants and no `S3_PREFIX` per tenant.
 | `MGMT_URL` | **Required.** The management server as the dashboard reaches it: `http://edumeet-management-server:3030` |
 | `AUTH_SECRET` | **Required.** Signs the session cookie, as above |
 | `AUTH_SESSION_TTL` | Seconds until the session is checked again. Default 1800, at most 28800 |
+| `S3_PROXY_STREAMS` | **Must be `true`.** A presigned URL stays valid for `S3_PRESIGN_TTL` after the session that asked for it has ended |
 | `S3_PREFIX` | Optional: the folder of the bucket that holds the host-name folders |
 
 The `OIDC_*` variables and `AUTH_PUBLIC_URL` must be unset. With both sign-ins
@@ -156,7 +157,9 @@ Details:
 - The token exchange and sign-out are accepted only from a page of the same
   site: the `Origin` must be this host over https.
 - "Sign out" ends the dashboard's session. The eduMEET sign-in on that site
-  stays.
+  stays, so a cookie (`stats_signed_out`, `SameSite=Lax`, kept 400 days)
+  makes the next visit wait for a click on "Sign in" instead of signing in on
+  its own. Signing in clears it.
 - The dashboard shares its origin with eduMEET. A script injected into the
   dashboard could therefore read the eduMEET token, and one injected into
   eduMEET could use the dashboard.
