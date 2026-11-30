@@ -101,6 +101,14 @@ OIDC_ALLOW_VALUES=stats-viewer
 - On the same host name as other applications, a script injected into one of
   them can call this dashboard with the user's session. A host name of its own
   keeps it apart.
+- Every page carries a Content-Security-Policy (`src/edumeet/csp.ts`): scripts
+  only with the page's nonce, nothing inline, no other origin, no framing.
+  `CSP_MODE=report-only` (the default) only reports what it would block, to
+  `/csp-report`, logged as `[csp]` lines; `CSP_MODE=enforce` blocks it;
+  `CSP_MODE=off` sends no policy. Run report-only for a while, read the
+  `[csp]` lines, then enforce. Under eduMEET this matters more: the dashboard
+  shares its origin with the meetings, whose sign-in token is in the browser's
+  storage.
 
 ---
 

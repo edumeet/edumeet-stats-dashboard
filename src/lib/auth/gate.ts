@@ -27,7 +27,10 @@ export function isOpenPath(pathname: string): boolean {
     pathname === '/auth/logout' ||
     // The container's healthcheck. Says "ok" or not and nothing else to a
     // caller without a session.
-    pathname === '/api/health'
+    pathname === '/api/health' ||
+    // Where browsers report what the Content-Security-Policy blocked or would
+    // have blocked. It takes reports and gives nothing back.
+    pathname === '/csp-report'
   );
 }
 

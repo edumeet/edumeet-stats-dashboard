@@ -1,0 +1,64 @@
+export const dynamic = 'force-dynamic';
+
+/**
+ * POST /csp-report
+ *
+ * Browsers send here what the Content-Security-Policy blocked, or with
+ * `CSP_MODE=report-only` would have blocked (src/edumeet/csp.ts). One short
+ * log line per report, for the operator to read before switching to enforce.
+ *
+ * Open, since a browser sends reports without the session: so it takes small
+ * bodies only, logs a bounded number per minute, writes only the directive
+ * and the origins and paths involved (no query strings), and answers nothing.
+ */
+
+const MAX_BODY = 8 * 1024;
+const MAX_PER_MINUTE = 60;
+let windowStart = 0;
+let logged = 0;
+
+/** Origin and path of a URL, without query or fragment; keywords such as `inline` as they are. */
+function where(value: unknown): string {
+  if (typeof value !== 'string' || !value) return '-';
+  try {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname}`.slice(0, 200);
+  } catch {
+    return value.replace(/[^\w:.-]/g, '').slice(0, 40);
+  }
+}
+
+export async function POST(request: Request) {
+  const text = await request.text();
+  if (text.length > MAX_BODY) return new Response(null, { status: 413 });
+
+  const now = Date.now();
+  if (now - windowStart > 60_000) {
+    windowStart = now;
+    logged = 0;
+  }
+
+  let reports: unknown[] = [];
+  try {
+    const body = JSON.parse(text) as unknown;
+    // report-uri sends { "csp-report": {...} }; the Reporting API an array of { body }.
+    reports = Array.isArray(body) ? body.map((r) => (r as { body?: unknown })?.body) : [(body as Record<string, unknown>)?.['csp-report']];
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+
+  for (const report of reports.slice(0, 10)) {
+    if (!report || typeof report !== 'object' || logged >= MAX_PER_MINUTE) continue;
+    const r = report as Record<string, unknown>;
+    logged += 1;
+    console.warn(
+      '[csp] %s blocked %s on %s (source %s, disposition %s)',
+      String(r['effective-directive'] ?? r.effectiveDirective ?? r['violated-directive'] ?? '-').slice(0, 40),
+      where(r['blocked-uri'] ?? r.blockedURL),
+      where(r['document-uri'] ?? r.documentURL),
+      where(r['source-file'] ?? r.sourceFile),
+      String(r.disposition ?? '-').slice(0, 12),
+    );
+  }
+  return new Response(null, { status: 204 });
+}
