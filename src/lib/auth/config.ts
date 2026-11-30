@@ -77,7 +77,7 @@ export type AuthConfig =
 type Env = Record<string, string | undefined>;
 
 const DEFAULT_SESSION_TTL = 8 * 60 * 60;
-const DEFAULT_MANAGEMENT_SESSION_TTL = 15 * 60;
+const DEFAULT_MANAGEMENT_SESSION_TTL = 30 * 60;
 
 const isDisabled = (env: Env): boolean => (env.AUTH_DISABLED ?? '').trim().toLowerCase() === 'true';
 

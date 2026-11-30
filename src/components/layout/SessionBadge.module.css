@@ -40,6 +40,22 @@
   background: var(--hover-bg);
 }
 
+a.signOut {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.timer {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.timerWarn {
+  color: var(--color-accent-2-300);
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .name {
     display: none;

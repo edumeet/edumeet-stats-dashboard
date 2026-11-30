@@ -11,5 +11,9 @@ export const dynamic = 'force-dynamic';
  */
 export const GET = guarded(async (request: Request) => {
   const { session } = await callerOf(request);
-  return NextResponse.json({ user: session ? { name: session.name } : null });
+  // Seconds left rather than a time: the browser's clock may be off, its countdown starts now.
+  const expiresIn = session?.expiresAt ? Math.max(0, session.expiresAt - Math.floor(Date.now() / 1000)) : undefined;
+  return NextResponse.json({
+    user: session ? { name: session.name, ...(expiresIn !== undefined && { expiresIn }) } : null,
+  });
 });

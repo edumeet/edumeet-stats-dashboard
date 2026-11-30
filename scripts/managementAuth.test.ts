@@ -93,7 +93,7 @@ await check('AUTH_MODE=management with a secret and the management server is the
   const s = settings();
   assert.equal(s.basePath, '/stats');
   assert.equal(s.managementUrl.href, 'http://edumeet-management-server:3030/');
-  assert.equal(s.sessionTtl, 15 * 60);
+  assert.equal(s.sessionTtl, 30 * 60);
 });
 
 await check('without MGMT_URL or the secret it is closed, not open', () => {
@@ -267,7 +267,7 @@ await check('the session ends after AUTH_SESSION_TTL when the token lasts longer
   });
   const result = await exchangeToken(settings(), fakeToken({ sub: '2', exp: IN_A_DAY }), requestHost('a.test')!, NOW, fetcher);
   assert.ok(result.status === 'ok');
-  assert.equal(result.expiresAt, NOW / 1000 + 15 * 60);
+  assert.equal(result.expiresAt, NOW / 1000 + 30 * 60);
 });
 
 await check('the same admin on another tenant\'s host name gets nothing', async () => {

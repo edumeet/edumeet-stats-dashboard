@@ -116,7 +116,7 @@ with one bucket for all tenants and no `S3_PREFIX` per tenant.
 | `AUTH_MODE` | `management`. Unset or `oidc` is the OIDC sign-in above |
 | `MGMT_URL` | **Required.** The management server as the dashboard reaches it: `http://edumeet-management-server:3030` |
 | `AUTH_SECRET` | **Required.** Signs the session cookie, as above |
-| `AUTH_SESSION_TTL` | Seconds until the session is checked again. Default 900, at most 28800 |
+| `AUTH_SESSION_TTL` | Seconds until the session is checked again. Default 1800, at most 28800 |
 | `S3_PREFIX` | Optional: the folder of the bucket that holds the host-name folders |
 
 The `OIDC_*` variables and `AUTH_PUBLIC_URL` must be unset. With both sign-ins

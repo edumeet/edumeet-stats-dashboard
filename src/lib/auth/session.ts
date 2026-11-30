@@ -27,6 +27,8 @@ export interface Session {
   sub: string;
   /** What to show next to "Sign out". */
   name: string;
+  /** When the session ends, seconds since 1970: for the countdown next to the name. */
+  expiresAt?: number;
 }
 
 export interface LoginAttempt {
@@ -71,7 +73,11 @@ export function createSessionToken(settings: AuthSettings, session: Session): Pr
 export async function readSessionToken(secret: string, token: string | undefined): Promise<Session | null> {
   const payload = await verify(secret, SESSION_AUDIENCE, token);
   if (!payload || typeof payload.sub !== 'string' || !payload.sub) return null;
-  return { sub: payload.sub, name: typeof payload.name === 'string' ? payload.name : payload.sub };
+  return {
+    sub: payload.sub,
+    name: typeof payload.name === 'string' ? payload.name : payload.sub,
+    ...(typeof payload.exp === 'number' && { expiresAt: payload.exp }),
+  };
 }
 
 // ── The eduMEET sign-in (AUTH_MODE=management) ─────────────────────────────
@@ -107,6 +113,7 @@ export async function readManagementSessionToken(secret: string, token: string |
     sub: payload.sub,
     name: typeof payload.name === 'string' ? payload.name : payload.sub,
     host: payload.host,
+    ...(typeof payload.exp === 'number' && { expiresAt: payload.exp }),
   };
 }
 
