@@ -7,7 +7,7 @@
  */
 
 import type { ClientSample } from '../schema/ClientSample.ts';
-import { fetchClientStats, fetchSignedUrl } from '../api/client.ts';
+import { fetchClientStats, fetchSignedUrl, resolveStreamUrl } from '../api/client.ts';
 import { usePaneStore } from '../stores/paneStore.ts';
 
 export type DecompressFn = (jsonl: string) => Promise<ClientSample[]>;
@@ -41,6 +41,6 @@ export async function loadClientPane(
   }
 
   if (signal?.aborted) return false;
-  usePaneStore.getState().addPane(clientId, statsData, statsRef.signedUrl);
+  usePaneStore.getState().addPane(clientId, statsData, resolveStreamUrl(statsRef.signedUrl));
   return true;
 }
