@@ -14,9 +14,9 @@ import { runInFolder } from './scope.ts';
  * skips it. What a room owner may read:
  *
  * - the room list, filtered to their rooms (`filterListing`);
- * - the calls of their rooms that began since the room was created: a call
- *   any object of which is older than the room was somebody else's, under a
- *   name that was free then;
+ * - the ended calls of their rooms that can be shown to have begun since the
+ *   room was created (`callStart`): a call any object of which is older than
+ *   the room was somebody else's, under a name that was free then;
  * - always redacted: addresses masked, device names removed (`redact.ts`).
  *
  * The keys the route then makes are checked again, one by one, against the
@@ -44,34 +44,54 @@ function apiSegments(request: Request): string[] | null {
   }
 }
 
-/** When calls already read began, by their whole storage key; `null` for none, or too many to read. */
+/** When calls already read began, by their whole storage key; `null` for not known. */
 const callChecks = new Map<string, { at: number; oldest: number | null }>();
+/** Checks under way, shared by every request that asks for the same call meanwhile. */
+const callChecksRunning = new Map<string, Promise<number | null>>();
 
 /** Summaries read per call (one per media node the call ran on), and calls checked per list. */
 const MAX_SUMMARIES = 20;
 const MAX_LISTED_CALLS = 200;
+/** Calls checked at once, by all requests together: each check is a few storage requests. */
+const MAX_CHECKS_AT_ONCE = 4;
 
-/** A part's start, from its name: `<clientId>~<ms>.jsonl`. */
+/** A part's start, from its name: `<clientId>~<ms>.jsonl`, by the media node's clock. */
 const PART_START = /~(\d{1,15})\.jsonl$/;
 const CHECK_TTL_MS = 60_000;
 
-/**
- * Did this call begin after `since`? Read in the call's own scope.
- *
- * Upload times alone are not enough: without parts a client's file is
- * uploaded when it leaves, so a call that was running when the room was
- * created would look new. The earliest of these counts:
- * - when any object was stored;
- * - the start in any part's name;
- * - `startedAt` of any call summary (written when the call has ended).
- */
-async function callSince(room: string, call: string, since: number): Promise<boolean> {
-  const prefix = toStorageKey(`${room}/${call}/`);
-  const cached = callChecks.get(prefix);
-  if (cached && Date.now() - cached.at < CHECK_TTL_MS) return cached.oldest !== null && cached.oldest >= since;
+let checksRunning = 0;
+const checksWaiting: Array<() => void> = [];
+async function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  if (checksRunning >= MAX_CHECKS_AT_ONCE) await new Promise<void>((resolve) => checksWaiting.push(resolve));
+  checksRunning += 1;
+  try {
+    return await fn();
+  } finally {
+    checksRunning -= 1;
+    checksWaiting.shift()?.();
+  }
+}
 
+/**
+ * When this call began, as far as it can be shown, or `null` when it cannot:
+ * read in the call's own scope. A call shown to a room owner must be shown to
+ * have begun after the room was created; what cannot be shown is not shown.
+ *
+ * - It has ended: there is a call summary (written when the call closes on a
+ *   media node), and each summary has a `startedAt`. A call still running, or
+ *   a summary without its start, says nothing of when the call began.
+ * - Every client file has a start: a part's name (`<clientId>~<ms>.jsonl`), or
+ *   its client in a summary. A file of somebody the summaries do not know,
+ *   from before a restart for instance, could be older than all of them.
+ * - Then the earliest of all these, and of when any object was stored.
+ *
+ * Today's media node leaves `startedAt` out of many summaries, so many ended
+ * calls are not shown to room owners either. Tenant admins see them all.
+ */
+async function callStart(prefix: string): Promise<number | null> {
   let oldest = Infinity;
   const summaries: string[] = [];
+  const clientFiles: string[] = [];
   let token: string | undefined;
   let pages = 0;
   do {
@@ -82,34 +102,64 @@ async function callSince(room: string, call: string, since: number): Promise<boo
       // Without a time, an object cannot be shown to be the owner's.
       const at = o.LastModified?.getTime() ?? -Infinity;
       if (at < oldest) oldest = at;
-      const part = o.Key ? PART_START.exec(o.Key) : null;
-      if (part && Number(part[1]) < oldest) oldest = Number(part[1]);
-      if (o.Key && isCallSummaryName(o.Key.split('/').at(-1) ?? '')) summaries.push(o.Key);
+      const name = o.Key?.split('/').at(-1) ?? '';
+      if (isCallSummaryName(name)) summaries.push(o.Key!);
+      else if (name.endsWith('.jsonl')) clientFiles.push(name);
     }
     token = res.IsTruncated ? res.NextContinuationToken : undefined;
     pages += 1;
   } while (token && pages < 20);
 
-  // More summaries than are read: when the call began is not known, so it is not shown.
-  if (summaries.length > MAX_SUMMARIES) oldest = -Infinity;
-  for (const key of summaries.slice(0, MAX_SUMMARIES)) {
+  // More than the pages read, no summary, or more summaries than are read.
+  if (token || summaries.length === 0 || summaries.length > MAX_SUMMARIES) return null;
+
+  const known = new Set<string>();
+  for (const key of summaries) {
+    let summary: ReturnType<typeof normalizeCallSummary>;
     try {
       const obj = await s3Client().send(new GetObjectCommand({ Bucket: bucketName(), Key: key }));
-      const startedAt = normalizeCallSummary(JSON.parse((await obj.Body?.transformToString()) ?? 'null'))?.startedAt;
-      if (typeof startedAt === 'number' && startedAt < oldest) oldest = startedAt;
+      const parsed = JSON.parse((await obj.Body?.transformToString()) ?? 'null') as unknown;
+      summary = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? normalizeCallSummary(parsed) : null;
     } catch {
-      // A summary that cannot be read says nothing about when the call began;
-      // the call is not shown rather than shown on less.
-      oldest = -Infinity;
+      return null;
     }
+    const startedAt = summary?.startedAt;
+    if (!summary || typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null;
+    if (startedAt < oldest) oldest = startedAt;
+    for (const id of Object.keys(summary.clients ?? {})) known.add(id);
   }
 
-  // Nothing, or more than the pages read: no oldest time, not theirs.
-  const known = oldest !== Infinity && !token ? oldest : null;
-  callChecks.set(prefix, { at: Date.now(), oldest: known });
-  if (callChecks.size > 2000) callChecks.delete(callChecks.keys().next().value as string);
+  for (const name of clientFiles) {
+    const part = PART_START.exec(name);
+    if (part) {
+      if (Number(part[1]) < oldest) oldest = Number(part[1]);
+    } else if (!known.has(name.slice(0, -'.jsonl'.length))) {
+      return null;
+    }
+  }
+  return Number.isFinite(oldest) ? oldest : null;
+}
+
+/** Did this call begin after `since`? Read in the call's own scope. */
+async function callSince(room: string, call: string, since: number): Promise<boolean> {
+  const prefix = toStorageKey(`${room}/${call}/`);
+  const cached = callChecks.get(prefix);
+  if (cached && Date.now() - cached.at < CHECK_TTL_MS) return cached.oldest !== null && cached.oldest >= since;
+
+  let running = callChecksRunning.get(prefix);
+  if (!running) {
+    running = oneAtATime(() => callStart(prefix))
+      .then((oldest) => {
+        callChecks.set(prefix, { at: Date.now(), oldest });
+        if (callChecks.size > 2000) callChecks.delete(callChecks.keys().next().value as string);
+        return oldest;
+      })
+      .finally(() => callChecksRunning.delete(prefix));
+    callChecksRunning.set(prefix, running);
+  }
+  const oldest = await running;
   // Anything older than the room: not theirs.
-  return known !== null && known >= since;
+  return oldest !== null && oldest >= since;
 }
 
 /** The answer as a room owner may see it. Anything not JSON is not sent. */
@@ -175,7 +225,8 @@ export async function serveRoomOwner(
       const keep: boolean[] = new Array(body.calls.length).fill(false);
       let next = 0;
       const worker = async () => {
-        while (next < body.calls!.length) {
+        // A request given up on stops asking: the checks it started finish for the cache.
+        while (next < body.calls!.length && !request.signal.aborted) {
           const at = next++;
           const id = body.calls![at]?.id;
           if (typeof id === 'string' && id && !id.includes('/')) {
@@ -186,7 +237,7 @@ export async function serveRoomOwner(
       // The list comes newest first; past the bound, older calls are left out rather than checked.
       body.calls = body.calls.slice(0, MAX_LISTED_CALLS);
       keep.length = body.calls.length;
-      await Promise.all(Array.from({ length: Math.min(4, body.calls.length) }, worker));
+      await Promise.all(Array.from({ length: Math.min(MAX_CHECKS_AT_ONCE, body.calls.length) }, worker));
       body.calls = body.calls.filter((_, i) => keep[i]);
       if (keep.length === MAX_LISTED_CALLS) body.truncated = true;
     }

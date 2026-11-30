@@ -8,26 +8,45 @@
  * - Address fields, wherever they are, keep their first half: `192.168.x.x`,
  *   `2001:db8:1:2::x`. Enough to tell a local network from a public one, or
  *   one provider from another, not to point at a household.
- * - Device identifiers are removed, and every label, which names cameras and
- *   microphones, except the labels the app sets itself: data channels, and the
- *   router's data producers and consumers, which the dashboard joins on. A
- *   label somewhere new is removed, not kept.
+ * - Device identifiers are removed, and every label (`label`, `deviceLabel`,
+ *   any name ending in `label`), which names cameras and microphones, except
+ *   the labels the app sets itself: data channels, and the router's data
+ *   producers and consumers, which the dashboard joins on. A label somewhere
+ *   new is removed, not kept.
  * - Any other string holding an IP address has it masked the same way: the
  *   samples are open-ended (events, extension stats), and a field this list
- *   does not know must not carry an address through.
+ *   does not know must not carry an address through. A string that is JSON
+ *   itself (older samples keep `payload` so) is redacted as JSON.
  */
 
 const MASKED_KEYS = new Set(['address', 'relatedAddress', 'ip', 'localIp', 'remoteIp', 'localAddress', 'remoteAddress']);
-const REMOVED_KEYS = new Set(['deviceId', 'groupId']);
+/** Device identifiers, under any name ending so: `deviceId`, `audioInputDeviceId`, `groupId`. */
+const REMOVED_KEY = /(deviceid|groupid)$/i;
+/** Names given by the browser or the user, under any name ending so: `label`, `deviceLabel`, `trackLabel`. */
+const LABEL_KEY = /label$/i;
 /** The only places a `label` is kept: names the app gives its data channels. */
 const APP_LABEL_PARENTS = new Set(['dataChannels', 'dataProducers', 'dataConsumers']);
+/**
+ * Fields that hold versions, which look like addresses (Chrome is 131.0.0.0):
+ * these exact names only. A version anywhere else is masked like an address;
+ * that costs a version number, never an address.
+ */
+const VERSION_KEYS = new Set(['version', 'userAgent', 'tlsVersion', 'browserVersion', 'osVersion', 'engineVersion']);
+/** Deeper than this, nothing is passed on: no sample nests so far. */
+const MAX_DEPTH = 64;
 
-const IPV4 = /\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g;
+/**
+ * IPv4, wherever it stands: after a letter, a `_` or a `:` too. Not inside a
+ * longer dotted number (1.2.3.4.5 is no address).
+ */
+const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.?\d)/g;
 const IPV6 = /^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}$/i;
-/** IPv6 inside text: `::`, or six groups or more, so a clock time (12:34:56) is not one. */
-const IPV6_IN_TEXT = /(?<![0-9a-f:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![0-9a-f:])/gi;
-/** Fields that hold versions, which look like addresses: Chrome is 131.0.0.0. */
-const VERSION_KEY = /version|useragent/i;
+/** IPv6 ending in dotted IPv4: `::ffff:81.166.12.34`, `64:ff9b::1.2.3.4`. */
+const IPV6_MIXED = /(?<![0-9a-f:])((?:[0-9a-f]{0,4}:){2,7})(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.?\d)/gi;
+/** The IPv4 forms of IPv6, whose first groups say nothing: `::ffff:`, `::`. */
+const IPV4_IN_IPV6 = /^(?:0{0,4}:){1,6}(?:ffff:)?$/i;
+/** Hex groups joined by colons, as long as they go: `remote:2001:db8:…` is one run. */
+const HEX_RUN = /[0-9a-f]*(?::[0-9a-f]*){2,}/gi;
 
 function maskIpv6(value: string): string {
   const [head, tail] = value.split('::');
@@ -45,34 +64,75 @@ export function maskAddress(value: string): string {
   if (/^\[[0-9a-f:]+\](:\d+)?$/i.test(v)) return `[${maskIpv6(v.slice(1, v.indexOf(']')))}]${v.slice(v.indexOf(']') + 1)}`;
   if (/\.local$/i.test(v)) return 'x.local';
   // Something else in an address field: its addresses masked, or nothing of it.
-  const masked = v.replace(IPV4, '$1.$2.x.x');
+  const masked = maskInText(v);
   return masked !== v ? masked : 'x';
+}
+
+/**
+ * A run of hex groups that may be, or hold, an IPv6 address: one with `::`,
+ * or six groups or more, so a clock time (12:34:56) is not one. An address is
+ * cut to its first four groups; a longer run (a word before it, a key
+ * fingerprint) to its own first four. Masking too much costs a word, too
+ * little an address.
+ */
+function maskHexRun(run: string, offset: number, text: string): string {
+  if (!run.includes('::') && run.split(':').length < 6) return run;
+  // The IPv6 half of a mixed address: masked whole, with its IPv4 half, next.
+  if (/^\.\d/.test(text.slice(offset + run.length, offset + run.length + 2))) return run;
+  const groups = run.split(':');
+  const oneAddress = groups.length <= 8 && run.split('::').length <= 2 && groups.every((g) => g.length <= 4);
+  return oneAddress ? maskIpv6(run) : `${groups.slice(0, 4).join(':')}::x`;
 }
 
 /** Addresses inside a longer string (a candidate line, a URL, an event text). */
 function maskInText(value: string): string {
-  if (IPV6.test(value.trim())) return maskIpv6(value.trim());
+  // Runs first, leaving mixed addresses whole; then those; then plain IPv4.
   return value
-    .replace(IPV6_IN_TEXT, (m) => (m.includes('::') || m.split(':').length >= 6 ? maskIpv6(m) : m))
+    .replace(HEX_RUN, maskHexRun)
+    .replace(IPV6_MIXED, (_m, prefix: string, a: string, b: string) =>
+      IPV4_IN_IPV6.test(prefix) ? `${prefix}${a}.${b}.x.x` : maskIpv6(`${prefix}0:0`),
+    )
     .replace(IPV4, '$1.$2.x.x');
 }
 
-function walk(value: unknown, parentKey: string | undefined): unknown {
-  if (Array.isArray(value)) return value.map((item) => walk(item, parentKey));
+/** Would a room owner see this text changed? Then it cannot name a room for them. */
+export const isMaskedText = (value: string): boolean => maskInText(value) !== value;
+
+/**
+ * A string that is JSON itself, as older samples keep `payload`: read,
+ * redacted, and written back. Anything else is text.
+ */
+function walkString(value: string, parentKey: string | undefined, depth: number): string {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return maskInText(value);
+    }
+    if (parsed !== null && typeof parsed === 'object') return JSON.stringify(walk(parsed, parentKey, depth + 1));
+  }
+  return maskInText(value);
+}
+
+function walk(value: unknown, parentKey: string | undefined, depth = 0): unknown {
+  if (depth > MAX_DEPTH) return null;
+  if (Array.isArray(value)) return value.map((item) => walk(item, parentKey, depth + 1));
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      if (REMOVED_KEYS.has(key)) continue;
-      if (key === 'label' && !(parentKey !== undefined && APP_LABEL_PARENTS.has(parentKey))) continue;
+      if (REMOVED_KEY.test(key)) continue;
+      if (LABEL_KEY.test(key) && !(key === 'label' && parentKey !== undefined && APP_LABEL_PARENTS.has(parentKey))) continue;
       if (MASKED_KEYS.has(key) && typeof item === 'string') {
         out[key] = maskAddress(item);
         continue;
       }
-      out[key] = VERSION_KEY.test(key) && typeof item === 'string' ? item : walk(item, key);
+      out[key] = VERSION_KEYS.has(key) && typeof item === 'string' ? item : walk(item, key, depth + 1);
     }
     return out;
   }
-  return typeof value === 'string' ? maskInText(value) : value;
+  return typeof value === 'string' ? walkString(value, parentKey, depth) : value;
 }
 
 /** A parsed JSON value, redacted. A new value; the argument is left alone. */

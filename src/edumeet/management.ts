@@ -31,6 +31,7 @@
  * the dashboard knows only that a session reads one folder.
  */
 
+import { isMaskedText } from './redact.ts';
 import type { ManagementSettings } from '../lib/auth/config.ts';
 import { readCookie, readManagementSessionToken, type ManagementSession, type OwnedRoom } from '../lib/auth/session.ts';
 
@@ -223,8 +224,14 @@ const ROOM_FOLDER = /^[A-Za-z0-9._-]{1,128}$/;
 export const MAX_ROOMS_CHARS = 2000;
 /** Rooms looked up at one sign-in, each a request to the management server. */
 const MAX_ROOM_LOOKUPS = 200;
-const OWNER_PAGES = 5;
-const PAGE = 100;
+/**
+ * Ownership rows are read in pages of what the management server gives at
+ * most (its `paginate.max`, 50 by default), up to this many rows.
+ */
+const MAX_OWNER_ROWS = 500;
+const OWNER_PAGES = 20;
+/** The folder the media node files a call under when its room name is unusable: anybody's calls, nobody's room. */
+const SHARED_ROOM_FOLDER = 'unknown-room';
 
 export interface OwnedRoomsResult {
   rooms: OwnedRoom[];
@@ -252,15 +259,21 @@ export async function ownedRooms(
   if (tenant === null) return { rooms: [], cut: false };
 
   const roomIds = new Set<string>();
-  for (let page = 0; page < OWNER_PAGES; page++) {
-    const res = await askManagement(settings, `roomOwners?userId=${sub}&$limit=${PAGE}&$skip=${page * PAGE}`, token, fetcher);
+  // Paged by what arrives, not by what was asked for: the server may give fewer.
+  let skip = 0;
+  for (let page = 0; page < OWNER_PAGES && skip < MAX_OWNER_ROWS; page++) {
+    const res = await askManagement(settings, `roomOwners?userId=${sub}&$limit=50&$skip=${skip}`, token, fetcher);
     if (res.status === 401) return 'unauthenticated';
     if (!res.ok) return 'unavailable';
     const body = (await res.json()) as unknown;
-    const rows = (Array.isArray(body) ? body : (body as { data?: unknown })?.data) as Array<{ userId?: unknown; roomId?: unknown }> | undefined;
+    const paged = !Array.isArray(body);
+    const rows = (paged ? (body as { data?: unknown })?.data : body) as Array<{ userId?: unknown; roomId?: unknown }> | undefined;
     if (!Array.isArray(rows)) return 'unavailable';
     for (const row of rows) if (String(row.userId) === sub && row.roomId !== undefined) roomIds.add(String(row.roomId));
-    if (rows.length < PAGE) break;
+    skip += rows.length;
+    const total = paged ? Number((body as { total?: unknown }).total) : NaN;
+    // An unpaged answer is all of it; a paged one says how many there are.
+    if (!paged || rows.length === 0 || !Number.isFinite(total) || skip >= total) break;
   }
 
   const ids = [...roomIds].filter((id) => /^\d{1,18}$/.test(id));
@@ -282,6 +295,10 @@ export async function ownedRooms(
       const since = Number(room.createdAt);
       if (String(room.tenantId) !== tenant) continue;
       if (typeof room.name !== 'string' || !ROOM_FOLDER.test(room.name) || room.name === '.' || room.name === '..') continue;
+      // Not a room's folder: the media node's shared one, or a name the
+      // redaction would change in the answers (an address), which then would
+      // not lead back to the room.
+      if (room.name === SHARED_ROOM_FOLDER || isMaskedText(room.name)) continue;
       if (!Number.isSafeInteger(since) || since <= 0) continue;
       rooms.push({ name: room.name, since });
     }

@@ -27,7 +27,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 
 const SECRET = 'a-secret-of-at-least-thirty-two-characters';
 const settings = (): ManagementSettings => {
-  const config = readAuthConfig({ AUTH_MODE: 'management', AUTH_SECRET: SECRET, MGMT_URL: 'http://mgmt:3030' }, '/stats');
+  const config = readAuthConfig({ AUTH_MODE: 'management', AUTH_SECRET: SECRET, MGMT_URL: 'http://mgmt:3030', S3_PROXY_STREAMS: 'true' }, '/stats');
   assert.equal(config.mode, 'management');
   return config as ManagementSettings;
 };
@@ -82,7 +82,7 @@ function fakeManagement(answers: Record<string, { status: number; body?: unknown
 const OWNER_ANSWERS = {
   '/users/3': { status: 200, body: plain },
   '/tenantFQDNs?fqdn=a.test': { status: 200, body: { data: [{ fqdn: 'a.test', tenantId: '1' }] } },
-  '/roomOwners?userId=3&$limit=100&$skip=0': {
+  '/roomOwners?userId=3&$limit=50&$skip=0': {
     status: 200,
     body: { data: [{ roomId: '1', userId: '3' }, { roomId: '2', userId: '3' }, { roomId: '3', userId: '3' }, { roomId: '9', userId: '7' }] },
   },
@@ -106,7 +106,7 @@ await check('on a site of another tenant, or without rooms, an ordinary user get
     fakeManagement({ ...OWNER_ANSWERS, '/tenantFQDNs?fqdn=b.test': { status: 200, body: { data: [{ fqdn: 'b.test', tenantId: '2' }] } } }));
   assert.equal(other.status, 'forbidden');
   const none = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW,
-    fakeManagement({ ...OWNER_ANSWERS, '/roomOwners?userId=3&$limit=100&$skip=0': { status: 200, body: { data: [] } } }));
+    fakeManagement({ ...OWNER_ANSWERS, '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [] } } }));
   assert.deepEqual(none, { status: 'forbidden', reason: 'no-rooms' });
 });
 
@@ -114,7 +114,7 @@ await check('many rooms with long names: the cookie stays under 4 KB, the newest
   const name = (i: number) => `r${String(i).padStart(3, '0')}${'x'.repeat(124)}`;
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=100&$skip=0': { status: 200, body: { data: Array.from({ length: 40 }, (_, i) => ({ roomId: String(i + 1), userId: '3' })) } },
+    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: Array.from({ length: 40 }, (_, i) => ({ roomId: String(i + 1), userId: '3' })) } },
   };
   for (let i = 1; i <= 40; i++) answers[`/rooms/${i}`] = { status: 200, body: { id: String(i), name: name(i), tenantId: '1', createdAt: String(1796000000000 + i) } };
   const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
@@ -123,6 +123,33 @@ await check('many rooms with long names: the cookie stays under 4 KB, the newest
   assert.equal(result.session.rooms[0].name, name(40));
   const cookie = managementCookie(settings(), requestHost('a.test')!, await createManagementSessionToken(SECRET, result.session, NOW / 1000 + 600), 600);
   assert.ok(cookie.length < 4000, String(cookie.length));
+});
+
+await check('ownership rows in pages of what the server gives: 50 at a time, until its total', async () => {
+  const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ roomId: String(from + i), userId: '3' }));
+  const answers: Record<string, { status: number; body?: unknown }> = {
+    ...OWNER_ANSWERS,
+    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { total: 70, data: rows(101, 50) } },
+    // The server may give fewer than asked for: the next page starts after what came.
+    '/roomOwners?userId=3&$limit=50&$skip=50': { status: 200, body: { total: 70, data: rows(151, 15) } },
+    '/roomOwners?userId=3&$limit=50&$skip=65': { status: 200, body: { total: 70, data: rows(166, 5) } },
+  };
+  answers['/rooms/170'] = { status: 200, body: { id: '170', name: 'last-room', tenantId: '1', createdAt: '1796000000000' } };
+  const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
+  assert.ok(result.status === 'ok', JSON.stringify(result));
+  assert.deepEqual(result.session.rooms, [{ name: 'last-room', since: 1796000000000 }]);
+});
+
+await check('the media node\'s shared folder and a name the redaction changes are no room of anybody\'s', async () => {
+  const answers: Record<string, { status: number; body?: unknown }> = {
+    ...OWNER_ANSWERS,
+    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '4', userId: '3' }, { roomId: '5', userId: '3' }] } },
+    '/rooms/4': { status: 200, body: { id: '4', name: 'unknown-room', tenantId: '1', createdAt: '1796000000000' } },
+    '/rooms/5': { status: 200, body: { id: '5', name: '81.166.12.34', tenantId: '1', createdAt: '1796000000000' } },
+  };
+  const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
+  assert.ok(result.status === 'ok', JSON.stringify(result));
+  assert.deepEqual(result.session.rooms?.map((r) => r.name), ['room-1']);
 });
 
 await check('a tenant admin stays a full view', async () => {
@@ -242,14 +269,82 @@ await check('JSON lines: each line redacted, a line that does not parse is dropp
   assert.doesNotMatch(out, IP_SHAPED);
 });
 
+await check('device names under any name ending in label, device ids under any name ending in id', () => {
+  const out = redact({
+    clientEvents: [{ type: 'MEDIA_TRACK_ADDED', payload: { deviceLabel: 'Logitech BRIO', trackLabel: 'FaceTime HD Camera', audioInputDeviceId: 'abc', kind: 'video' } }],
+    clientIssues: [{ payload: { deviceLabel: 'Jabra Evolve 65' } }],
+  });
+  assert.doesNotMatch(JSON.stringify(out), /Logitech|FaceTime|Jabra|abc/);
+  assert.match(JSON.stringify(out), /"kind":"video"/);
+});
+
+await check('addresses inside text: IPv4 in IPv6, after a word, a colon or an underscore', () => {
+  const out = redact({
+    candidate: 'candidate:1 1 udp 1 ::ffff:81.166.12.34 5000 typ srflx',
+    nat64: 'via 64:ff9b::81.166.12.34',
+    a: 'remote:2001:db8:1:2:3:4:5:6',
+    b: 'ip_81.166.12.34',
+    c: 'peer=81.166.12.34:5000',
+  }) as Record<string, string>;
+  assert.equal(out.candidate, 'candidate:1 1 udp 1 ::ffff:81.166.x.x 5000 typ srflx');
+  assert.equal(out.nat64, 'via 64:ff9b:0:0::x');
+  assert.equal(out.b, 'ip_81.166.x.x');
+  assert.equal(out.c, 'peer=81.166.x.x:5000');
+  assert.doesNotMatch(JSON.stringify(out), IP_SHAPED);
+  assert.doesNotMatch(out.a, /3:4:5:6/);
+  // Not addresses: a clock time, a dotted number of five parts.
+  assert.deepEqual(redact({ t: '12:34:56', n: '1.2.3.4.5' }), { t: '12:34:56', n: '1.2.3.4.5' });
+});
+
+await check('versions are kept by exact field name only', () => {
+  const out = redact({ conversionError: 'gateway 81.166.12.34', version: '131.0.0.0', tlsVersion: '1.3', myVersionNote: '81.166.12.34' }) as Record<string, string>;
+  assert.equal(out.conversionError, 'gateway 81.166.x.x');
+  assert.equal(out.myVersionNote, '81.166.x.x');
+  assert.equal(out.version, '131.0.0.0');
+});
+
+await check('a payload kept as a JSON string, as older samples do, is redacted as JSON', () => {
+  const payload = JSON.stringify({ label: 'Logitech BRIO', deviceId: 'abc', groupId: 'def', kind: 'videoinput', nested: JSON.stringify({ ip: '81.166.12.34' }) });
+  const out = redact({ clientMetaItems: [{ type: 'MEDIA_DEVICE', payload }] }) as { clientMetaItems: Array<{ payload: string }> };
+  const text = out.clientMetaItems[0].payload;
+  assert.deepEqual(Object.keys(JSON.parse(text)), ['kind', 'nested']);
+  assert.doesNotMatch(text, /Logitech|abc|def/);
+  assert.doesNotMatch(text, IP_SHAPED);
+  // Text that only looks like JSON stays text, masked.
+  assert.equal(redact('{not json 81.166.12.34'), '{not json 81.166.x.x');
+});
+
+await check('nesting deeper than any sample is not passed on', () => {
+  let deep: unknown = { address: '81.166.12.34' };
+  for (let i = 0; i < 100; i++) deep = { d: deep };
+  assert.doesNotMatch(JSON.stringify(redact(deep)), /81\.166\.12/);
+});
+
 // ── Through guarded(), against storage ──────────────────────────────────────
 
 console.log('\nthrough guarded()');
 
 const ROOM_CREATED = Date.parse('2026-11-30T10:00:00Z');
+const summary = (startedAt: number, clientIds: string[]) => JSON.stringify({ callId: 'x', startedAt, endedAt: startedAt + 1000, clients: { clientIds } });
+let storageRequests = 0;
 const OBJECTS: Record<string, { body: string; at: string }> = {
   'a.test/room-1/old-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-29T10:00:00Z' },
   'a.test/room-1/new-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/new-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
+  // Ended, with parts only: each part's name says when it began.
+  [`a.test/room-1/parts-call/c1~${Date.parse('2026-11-30T10:40:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/parts-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:40:00Z'), []), at: '2026-11-30T11:00:00Z' },
+  // Still running: no summary yet, so when it began is not known.
+  'a.test/room-1/running-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  // Ended, but the summary does not say when it began; or is no summary at all.
+  'a.test/room-1/nostart-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/nostart-call/call-summary-s1.json': { body: JSON.stringify({ callId: 'x', clients: { clientIds: ['c1'] }, endedAt: 1 }), at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/null-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/null-call/call-summary-s1.json': { body: 'null', at: '2026-11-30T11:00:00Z' },
+  // A client file of somebody no summary knows: it could be older than all of them.
+  'a.test/room-1/stranger-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/stranger-call/c9.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/stranger-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   'a.test/room-2/x-call/c1.jsonl': { body: '{}\n', at: '2026-11-30T11:00:00Z' },
   // Uploaded after the room was created, but begun before: by its summary, or by a part's name.
   'a.test/room-1/spanning-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
@@ -258,9 +353,11 @@ const OBJECTS: Record<string, { body: string; at: string }> = {
     at: '2026-11-30T11:00:00Z',
   },
   [`a.test/room-1/part-call/c1~${Date.parse('2026-11-30T09:55:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/part-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), []), at: '2026-11-30T11:00:00Z' },
 };
 
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  storageRequests += 1;
   const url = new URL(req.url ?? '/', 'http://storage');
   const key = decodeURIComponent(url.pathname.replace(/^\/b\/?/, ''));
   if (key) {
@@ -329,7 +426,7 @@ try {
     await withEnv(ENV, async () => {
       const cookie = await cookieFor(OWNER);
       assert.deepEqual(await (await listRooms(req('/api', cookie), {})).json(), ['room-1']);
-      assert.deepEqual(((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id), ['new-call']);
+      assert.deepEqual(((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id).sort(), ['new-call', 'parts-call']);
       const full = await cookieFor(FULL);
       assert.deepEqual((await (await listRooms(req('/api', full), {})).json() as string[]).sort(), ['room-1', 'room-2']);
     });
@@ -351,6 +448,30 @@ try {
       assert.equal((await raw(req('/api/room-1/part-call/c1/raw', cookie), { room: 'room-1', call: 'part-call' })).status, 404);
       // The full view reads them.
       assert.equal((await raw(req('/api/room-1/spanning-call/c1/raw', await cookieFor(FULL)), { room: 'room-1', call: 'spanning-call' })).status, 200);
+    });
+  });
+
+  await check('a call still running, without a start, or with a client nobody knows, is not found', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      for (const call of ['running-call', 'nostart-call', 'null-call', 'stranger-call']) {
+        assert.equal((await raw(req(`/api/room-1/${call}/c1/raw`, cookie), { room: 'room-1', call })).status, 404, call);
+      }
+      assert.equal((await raw(req('/api/room-1/new-call/c1/raw', cookie), { room: 'room-1', call: 'new-call' })).status, 200);
+    });
+  });
+
+  await check('requests asking for the same call at once share one check', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor({ ...OWNER, sub: 'management:4' });
+      // A call not checked before: two requests, one listing and one summary read.
+      OBJECTS['a.test/room-1/fresh-call/c1.jsonl'] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+      OBJECTS['a.test/room-1/fresh-call/call-summary-s1.json'] = { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' };
+      const before = storageRequests;
+      const both = await Promise.all([1, 2].map(() => raw(req('/api/room-1/fresh-call/c1/raw', cookie), { room: 'room-1', call: 'fresh-call' })));
+      assert.deepEqual(both.map((r) => r.status), [200, 200]);
+      // Two checks would be four; the two reads of the file itself are two.
+      assert.equal(storageRequests - before, 4);
     });
   });
 
@@ -391,7 +512,8 @@ try {
 
   await check('without S3_PROXY_STREAMS a room owner gets nothing: a presigned URL is not redacted', async () => {
     await withEnv({ ...ENV, S3_PROXY_STREAMS: 'false' }, async () => {
-      assert.equal((await listRooms(req('/api', await cookieFor(OWNER)), {})).status, 403);
+      // The eduMEET sign-in is not configured without it: nobody gets anything.
+      assert.equal((await listRooms(req('/api', await cookieFor(OWNER)), {})).status, 503);
     });
   });
 } finally {
