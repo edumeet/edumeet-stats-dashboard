@@ -129,7 +129,13 @@ folder of the host it was given on, and nothing else:
 
 - a super admin, on any host name;
 - a tenant admin or tenant owner, on a host name of their own tenant;
-- nobody else. That includes ordinary users, users without a tenant, and
+- the owner of a room, on a host name of their own tenant: the calls of their
+  rooms since each room was created, with display names but with network
+  addresses masked (`192.168.x.x`) and device names removed. Calls from before
+  a room was created were somebody else's, under a name that was free then.
+  This needs `S3_PROXY_STREAMS=true`: a presigned URL would hand out the file
+  as stored. See `src/edumeet/roomOwners.ts` and `src/edumeet/redact.ts`;
+- nobody else. That includes users without rooms, users without a tenant, and
   anybody on a host name of another tenant.
 
 To see another site's calls, open the dashboard on that site.

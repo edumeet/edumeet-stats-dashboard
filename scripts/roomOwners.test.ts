@@ -200,6 +200,9 @@ await check('a client sample: names stay, addresses are halved, device names and
   assert.equal(out.peerConnections[0].iceCandidates[0].relatedAddress, '192.168.x.x');
   assert.equal(out.peerConnections[0].iceCandidates[1].address, '2a02:2121:1:2::x');
   assert.equal(out.peerConnections[0].dataChannels[0].label, 'observertc-samples');
+  // The router's data producers and consumers keep the labels the app gave them.
+  const router = redact({ dataProducers: [{ label: 'chat' }], dataConsumers: [{ label: 'chat' }] }) as { dataProducers: Array<{ label: string }> };
+  assert.equal(router.dataProducers[0].label, 'chat');
   assert.doesNotMatch(text, /Logitech|FaceTime|"deviceId"|"groupId"|abc|def/);
   assert.doesNotMatch(text, IP_SHAPED);
   // The argument is left as it was.

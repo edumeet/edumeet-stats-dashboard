@@ -8,8 +8,10 @@
  * - Address fields, wherever they are, keep their first half: `192.168.x.x`,
  *   `2001:db8:1:2::x`. Enough to tell a local network from a public one, or
  *   one provider from another, not to point at a household.
- * - Device identifiers are removed, and labels, which name cameras and
- *   microphones, except the labels of data channels, which the app names.
+ * - Device identifiers are removed, and the labels that name cameras and
+ *   microphones: those of device and track events and meta items (`payload`),
+ *   and of tracks and media sources. Labels the app sets stay: data channels,
+ *   and the router's data producers and consumers, which the dashboard joins on.
  * - Any other string holding an IP address has it masked the same way: the
  *   samples are open-ended (events, extension stats), and a field this list
  *   does not know must not carry an address through.
@@ -17,6 +19,8 @@
 
 const MASKED_KEYS = new Set(['address', 'relatedAddress', 'ip', 'localIp', 'remoteIp', 'localAddress', 'remoteAddress']);
 const REMOVED_KEYS = new Set(['deviceId', 'groupId']);
+/** Where a `label` is a device's name. */
+const DEVICE_LABEL_PARENTS = new Set(['payload', 'mediaSources', 'inboundTracks', 'outboundTracks', 'tracks']);
 
 const IPV4 = /\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g;
 const IPV6 = /^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}$/i;
@@ -59,7 +63,7 @@ function walk(value: unknown, parentKey: string | undefined): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
       if (REMOVED_KEYS.has(key)) continue;
-      if (key === 'label' && parentKey !== 'dataChannels') continue;
+      if (key === 'label' && parentKey !== undefined && DEVICE_LABEL_PARENTS.has(parentKey)) continue;
       if (MASKED_KEYS.has(key) && typeof item === 'string') {
         out[key] = maskAddress(item);
         continue;

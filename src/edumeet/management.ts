@@ -18,8 +18,10 @@
  *
  *   - a super admin (the exact role `super-admin`) on any host;
  *   - a tenant admin or owner on a host name of their own tenant;
- *   - nobody else: ordinary users, the room servers' account, a user without
- *     a tenant, and anybody on a host name of another tenant.
+ *   - the owner of a room, on a host name of their own tenant: those rooms'
+ *     calls since each room was created, redacted (`roomOwners.ts`);
+ *   - nobody else: users without rooms, the room servers' account, a user
+ *     without a tenant, and anybody on a host name of another tenant.
  *
  * The management server is the authority. Its answer is read with the user's
  * own token, never with an account of the dashboard's, and the tenant of a
