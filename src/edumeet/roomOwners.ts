@@ -47,6 +47,10 @@ function apiSegments(request: Request): string[] | null {
 /** When calls already read began, by their whole storage key; `null` for none, or too many to read. */
 const callChecks = new Map<string, { at: number; oldest: number | null }>();
 
+/** Summaries read per call (one per media node the call ran on), and calls checked per list. */
+const MAX_SUMMARIES = 20;
+const MAX_LISTED_CALLS = 200;
+
 /** A part's start, from its name: `<clientId>~<ms>.jsonl`. */
 const PART_START = /~(\d{1,15})\.jsonl$/;
 const CHECK_TTL_MS = 60_000;
@@ -86,7 +90,9 @@ async function callSince(room: string, call: string, since: number): Promise<boo
     pages += 1;
   } while (token && pages < 20);
 
-  for (const key of summaries.slice(0, 20)) {
+  // More summaries than are read: when the call began is not known, so it is not shown.
+  if (summaries.length > MAX_SUMMARIES) oldest = -Infinity;
+  for (const key of summaries.slice(0, MAX_SUMMARIES)) {
     try {
       const obj = await s3Client().send(new GetObjectCommand({ Bucket: bucketName(), Key: key }));
       const startedAt = normalizeCallSummary(JSON.parse((await obj.Body?.transformToString()) ?? 'null'))?.startedAt;
@@ -177,8 +183,12 @@ export async function serveRoomOwner(
           }
         }
       };
+      // The list comes newest first; past the bound, older calls are left out rather than checked.
+      body.calls = body.calls.slice(0, MAX_LISTED_CALLS);
+      keep.length = body.calls.length;
       await Promise.all(Array.from({ length: Math.min(4, body.calls.length) }, worker));
       body.calls = body.calls.filter((_, i) => keep[i]);
+      if (keep.length === MAX_LISTED_CALLS) body.truncated = true;
     }
     return redacted(new Response(JSON.stringify(body), { status: response.status, headers: response.headers }));
   }
