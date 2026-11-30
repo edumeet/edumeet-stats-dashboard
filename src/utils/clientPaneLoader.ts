@@ -9,6 +9,7 @@
 import type { ClientSample } from '../schema/ClientSample.ts';
 import { fetchClientStats, fetchSignedUrl, resolveStreamUrl } from '../api/client.ts';
 import { usePaneStore } from '../stores/paneStore.ts';
+import { joinParts } from '../edumeet/clientParts.ts';
 
 export type DecompressFn = (jsonl: string) => Promise<ClientSample[]>;
 
@@ -29,9 +30,22 @@ export async function loadClientPane(
   if (signal?.aborted) return false;
   if (!statsRes.stats || statsRes.stats.length === 0) return false;
 
-  const statsRef = statsRes.stats[0];
-  const statsJsonl = await fetchSignedUrl(statsRef.signedUrl, signal);
-  if (signal?.aborted || !statsJsonl) return false;
+  // edumeet: a client can have several files, read in the order given
+  // (src/edumeet/clientParts.ts). One part missing does not lose the others.
+  const texts: string[] = [];
+  for (const ref of statsRes.stats) {
+    const text = await fetchSignedUrl(ref.signedUrl, signal);
+    if (signal?.aborted) return false;
+    if (text) texts.push(text);
+  }
+  if (texts.length === 0) return false;
+  // Joined even when there is one: a file cut off in a line keeps its whole lines.
+  const statsJsonl = joinParts(texts);
+  // The download offers what is shown: one file, or the parts joined.
+  const downloadUrl =
+    statsRes.stats.length === 1
+      ? resolveStreamUrl(statsRes.stats[0].signedUrl)
+      : URL.createObjectURL(new Blob([statsJsonl], { type: 'application/x-ndjson' }));
 
   let statsData: ClientSample[] | null = null;
   try {
@@ -41,6 +55,6 @@ export async function loadClientPane(
   }
 
   if (signal?.aborted) return false;
-  usePaneStore.getState().addPane(clientId, statsData, resolveStreamUrl(statsRef.signedUrl));
+  usePaneStore.getState().addPane(clientId, statsData, downloadUrl);
   return true;
 }
