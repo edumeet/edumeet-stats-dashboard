@@ -131,7 +131,7 @@ folder of the host it was given on, and nothing else:
 - a tenant admin or tenant owner, on a host name of their own tenant;
 - the owner of a room, on a host name of their own tenant: the calls of their
   rooms since each room was created, with display names but with network
-  addresses masked (`192.168.x.x`) and device names removed. Calls from before
+  addresses masked (`192.168.x.x`, `2001:db8::x`) and device names removed. Calls from before
   a room was created were somebody else's, under a name that was free then.
   A call is shown only once it has ended (a call summary is written) and
   every client file names its start by the media node's clock, as parts do

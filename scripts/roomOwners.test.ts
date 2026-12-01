@@ -253,11 +253,11 @@ await check('the room list shows the owner\'s rooms, a room\'s list the calls si
 
 console.log('\nredaction');
 
-await check('addresses keep their first half', () => {
+await check('addresses keep their start: two numbers of IPv4, two groups of IPv6', () => {
   assert.equal(maskAddress('192.168.1.23'), '192.168.x.x');
-  assert.equal(maskAddress('2001:db8:85a3::8a2e:370:7334'), '2001:db8:85a3:0::x');
-  assert.equal(maskAddress('fe80::1'), 'fe80:0:0:0::x');
-  assert.equal(maskAddress('[2001:db8:1:2:3:4:5:6]:443'), '[2001:db8:1:2::x]:443');
+  assert.equal(maskAddress('2001:db8:85a3::8a2e:370:7334'), '2001:db8::x');
+  assert.equal(maskAddress('fe80::1'), 'fe80:0::x');
+  assert.equal(maskAddress('[2001:db8:1:2:3:4:5:6]:443'), '[2001:db8::x]:443');
   assert.equal(maskAddress('3f1c5a7e-1111-2222-3333-444455556666.local'), 'x.local');
   assert.equal(maskAddress('relay.example.org'), 'x');
 });
@@ -276,13 +276,13 @@ const SAMPLE = {
   clientEvents: [{ type: 'ICE_SELECTED_CANDIDATE_PAIR_CHANGED', payload: { label: 'FaceTime HD Camera', to: { localAddress: '192.168.1.23', remoteAddress: '158.38.2.18' }, note: 'via 10.0.0.7' } }],
 };
 
-await check('a client sample: names stay, addresses are halved, device names and ids are gone', () => {
+await check('a client sample: names stay, addresses are cut, device names and ids are gone', () => {
   const out = redact(SAMPLE) as typeof SAMPLE;
   const text = JSON.stringify(out);
   assert.equal(out.attachments.displayName, 'Ann Smith');
   assert.equal(out.peerConnections[0].iceCandidates[0].address, '81.166.x.x');
   assert.equal(out.peerConnections[0].iceCandidates[0].relatedAddress, '192.168.x.x');
-  assert.equal(out.peerConnections[0].iceCandidates[1].address, '2a02:2121:1:2::x');
+  assert.equal(out.peerConnections[0].iceCandidates[1].address, '2a02:2121::x');
   assert.equal(out.peerConnections[0].dataChannels[0].label, 'observertc-samples');
   // The router's data producers and consumers keep the labels the app gave them.
   const router = redact({ dataProducers: [{ label: 'chat' }], dataConsumers: [{ label: 'chat' }] }) as { dataProducers: Array<{ label: string }> };
@@ -306,8 +306,8 @@ await check('versions stay, clock times stay, IPv6 inside text is masked', () =>
   assert.deepEqual(out.browser, { name: 'Chrome', version: '131.0.0.0' });
   assert.equal(out.userAgent, 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36');
   assert.equal(out.note, 'joined at 12:34:56');
-  assert.equal(out.candidate, 'candidate:1 1 udp 2122 2001:db8:1:2::x 54321 typ host');
-  assert.equal(out.url, 'turn:[2001:db8:0:0::x]:3478');
+  assert.equal(out.candidate, 'candidate:1 1 udp 2122 2001:db8::x 54321 typ host');
+  assert.equal(out.url, 'turn:[2001:db8::x]:3478');
 });
 
 await check('the repository\'s real router sample and call summary come out without a full address', () => {
@@ -344,7 +344,7 @@ await check('addresses inside text: IPv4 in IPv6, after a word, a colon or an un
     c: 'peer=81.166.12.34:5000',
   }) as Record<string, string>;
   assert.equal(out.candidate, 'candidate:1 1 udp 1 ::ffff:81.166.x.x 5000 typ srflx');
-  assert.equal(out.nat64, 'via 64:ff9b:0:0::x');
+  assert.equal(out.nat64, 'via 64:ff9b::x');
   assert.equal(out.b, 'ip_81.166.x.x');
   assert.equal(out.c, 'peer=81.166.x.x:5000');
   assert.doesNotMatch(JSON.stringify(out), IP_SHAPED);
@@ -374,30 +374,58 @@ await check('a mixed address is masked whole: with a port or more numbers after 
   assert.equal(text('::ffff:0081.166.12.34'), '::ffff:0081.166.x.x');
   assert.equal(text('::ffff:81.166.12.34:443'), '::ffff:81.166.x.x:443');
   assert.equal(text('[::ffff:81.166.12.34]:5000'), '[::ffff:81.166.x.x]:5000');
-  assert.equal(text('64:ff9b::81.166.12.34.5'), '64:ff9b:0:0::x');
-  assert.equal(text('2001:db8:1:2:3:4:81.166.12.34.5000'), '2001:db8:1:2::x');
+  assert.equal(text('64:ff9b::81.166.12.34.5'), '64:ff9b::x');
+  assert.equal(text('2001:db8:1:2:3:4:81.166.12.34.5000'), '2001:db8::x');
   // Nine groups are no address, but they hold one.
-  assert.equal(text('2001:db8:1:2:3:4:5:6:81.166.12.34'), '2001:db8:1:2::x');
+  assert.equal(text('2001:db8:1:2:3:4:5:6:81.166.12.34'), '2001:db8::x');
   // Numbers after a plain IPv6 address go with it.
-  assert.equal(text('2001:db8:1:2:3:4:5:6.5'), '2001:db8:1:2::x');
+  assert.equal(text('2001:db8:1:2:3:4:5:6.5'), '2001:db8::x');
   // A clock time with a fraction is no address, and the IPv4 next to it still is one.
   assert.equal(text('at 12:34:56.789 from 81.166.12.34.5000'), 'at 12:34:56.789 from 81.166.x.x');
-  // No form of it leaves the second half of either address readable.
+  // No form of it leaves more than the start of either address readable.
   for (const prefix of ['', 'x', 'ip_', 'remote:', '::ffff:', '::ffff:00', '::', '64:ff9b::', '2001:db8:a1:b2:c3:d4:', '[', 'udp ', '/', '.', ':', '1.']) {
     for (const suffix of ['', '.5000', '.5', ':443', ']:5000', '/24', ':1:2', '.', '::', '%eth0']) {
       for (const address of ['81.166.212.234', '2001:db8:a1:b2:c3:d4:e5:f6', '::ffff:81.166.212.234']) {
-        const shown = text(`${prefix}${address}${suffix}`).replace('2001:db8:a1:b2', '');
-        assert.doesNotMatch(shown, /212|234|c3|d4|e5|f6/, `${prefix}${address}${suffix}`);
+        assert.doesNotMatch(text(`${prefix}${address}${suffix}`), /212|234|a1|b2|c3|d4|e5|f6/, `${prefix}${address}${suffix}`);
       }
     }
   }
+});
+
+await check('of an IPv6 address the third and fourth group are never shown, in whatever form it comes', async () => {
+  // With four groups kept, an address named one subscriber's line.
+  const address = '2a02:2121:aaaa:bbbb:1:2:3:4';
+  const forms: unknown[] = [
+    { address },
+    { ip: `[${address}]:443` },
+    { candidate: `candidate:1 1 udp 2122 ${address} 54321 typ host` },
+    { url: `turn:[${address}]:3478?transport=udp` },
+    { text: `from ${address}.5000` },
+    { text: `${address}:9` },
+    { text: '2a02:2121:aaaa:bbbb::1' },
+    { text: '2a02:2121:aaaa:bbbb::81.166.12.34' },
+    { payload: JSON.stringify({ localAddress: address, note: `seen at ${address}` }) },
+    { userAgent: `x ${address} Chrome/131.0.0.0` },
+    { version: address },
+    { nested: [{ list: [address, `[${address}]`] }] },
+  ];
+  for (const form of forms) {
+    const shown = JSON.stringify(redact(form));
+    assert.doesNotMatch(shown, /aaaa|bbbb/i, JSON.stringify(form));
+    // The provider's block stays, so a network can still be told from another.
+    assert.match(shown, /2a02:2121::x/, JSON.stringify(form));
+  }
+  // After a word that ends in hex letters the run starts there, and its first two groups are kept: less of the address.
+  assert.deepEqual(redact({ text: `remote:${address}` }), { text: 'remote:2a02::x' });
+  const lines = await new Response(new Response(`${JSON.stringify({ address })}\n`).body!.pipeThrough(redactJsonLines())).text();
+  assert.equal(lines, `${JSON.stringify({ address: '2a02:2121::x' })}\n`);
 });
 
 await check('in a version field only a version is kept: the whole value, or after a product\'s slash', () => {
   const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.86';
   assert.deepEqual(redact({ userAgent: UA, version: '131.0.6778.86', browserVersion: ' 17.1.2.3 ' }), { userAgent: UA, version: '131.0.6778.86', browserVersion: ' 17.1.2.3 ' });
   // Anything else in such a field is treated like any other text.
-  assert.deepEqual(redact({ userAgent: 'x 81.166.12.34 2001:db8:1:2:3:4:5:6 Chrome/131.0.0.0' }), { userAgent: 'x 81.166.x.x 2001:db8:1:2::x Chrome/131.0.0.0' });
+  assert.deepEqual(redact({ userAgent: 'x 81.166.12.34 2001:db8:1:2:3:4:5:6 Chrome/131.0.0.0' }), { userAgent: 'x 81.166.x.x 2001:db8::x Chrome/131.0.0.0' });
   assert.deepEqual(redact({ version: 'built on 81.166.12.34' }), { version: 'built on 81.166.x.x' });
   assert.deepEqual(redact({ userAgent: '{"deviceId":"abc","label":"Logitech","ip":"81.166.12.34"}' }), { userAgent: '{"ip":"81.166.x.x"}' });
   assert.deepEqual(redact({ meta: { version: ['81.166.12.34 and more'] } }), { meta: { version: ['81.166.x.x and more'] } });

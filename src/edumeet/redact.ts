@@ -5,9 +5,11 @@
  * lines alike, so no route can forget it. Display names stay: the owner saw
  * them in the room.
  *
- * - Address fields, wherever they are, keep their first half: `192.168.x.x`,
- *   `2001:db8:1:2::x`. Enough to tell a local network from a public one, or
- *   one provider from another, not to point at a household.
+ * - Address fields, wherever they are, keep their start: of IPv4 the first
+ *   two numbers (`192.168.x.x`), of IPv6 the first two groups (`2001:db8::x`).
+ *   Enough to tell a local network from a public one, or one provider from
+ *   another, not to point at a household: four IPv6 groups are one
+ *   subscriber's line.
  * - Device identifiers are removed, and every label (`label`, `deviceLabel`,
  *   any name ending in `label`), which names cameras and microphones, except
  *   the labels the app sets itself: data channels, and the router's data
@@ -56,15 +58,18 @@ const IPV4_IN_IPV6 = /^(?:0{0,4}:){1,6}(?:ffff:)?$/i;
  */
 const HEX_RUN = /([0-9a-f]*(?::[0-9a-f]*){2,})((?:\.\d+)*)/gi;
 
+/** The groups of an IPv6 address a room owner sees: a provider's block, as the first two numbers of IPv4. */
+const IPV6_GROUPS_KEPT = 2;
+
 function maskIpv6(value: string): string {
   const [head, tail] = value.split('::');
   const left = head ? head.split(':') : [];
   const right = tail !== undefined && tail !== '' ? tail.split(':') : [];
   const groups = tail === undefined ? left : [...left, ...new Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return `${groups.slice(0, 4).join(':')}::x`;
+  return `${groups.slice(0, IPV6_GROUPS_KEPT).join(':')}::x`;
 }
 
-/** One address, masked: `a.b.x.x`, the first four IPv6 groups, `x.local` for an mDNS name. */
+/** One address, masked: `a.b.x.x`, the first two IPv6 groups, `x.local` for an mDNS name. */
 export function maskAddress(value: string): string {
   const v = value.trim();
   if (IPV4.test(v)) return v.replace(IPV4, '$1.$2.x.x');
@@ -79,15 +84,15 @@ export function maskAddress(value: string): string {
 /**
  * A run of hex groups that may be, or hold, an IPv6 address: one with `::`,
  * or six groups or more, so a clock time (12:34:56.789) is not one and is left
- * to the next step with its dotted end. An address is cut to its first four
+ * to the next step with its dotted end. An address is cut to its first two
  * groups; a longer run (a word before it, a key fingerprint) to its own first
- * four. Masking too much costs a word, too little an address.
+ * two. Masking too much costs a word, too little an address.
  *
  * With dotted numbers after it, the run's last group and those are its IPv4
  * end: masked with it, whatever its prefix, however the first number is
  * written (`0081`) and whatever follows (`.5000`). Of the IPv4 forms
  * (`::ffff:`), the prefix says nothing and the IPv4 half keeps its own first
- * half; of any other, the first four groups stay. Dotted numbers after a run
+ * half; of any other, the first two groups stay. Dotted numbers after a run
  * that is an address are never passed on.
  */
 function maskHexRun(match: string, run: string, dotted: string): string {
@@ -101,7 +106,7 @@ function maskHexRun(match: string, run: string, dotted: string): string {
   }
   const groups = run.split(':');
   const oneAddress = groups.length <= 8 && run.split('::').length <= 2 && groups.every((g) => g.length <= 4);
-  return oneAddress ? maskIpv6(run) : `${groups.slice(0, 4).join(':')}::x`;
+  return oneAddress ? maskIpv6(run) : `${groups.slice(0, IPV6_GROUPS_KEPT).join(':')}::x`;
 }
 
 /**
