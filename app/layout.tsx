@@ -37,6 +37,10 @@ const roboto = Roboto({
   fallback: ['system-ui', 'sans-serif'],
 });
 
+// edumeet: every page per request, so that each carries the nonce of its
+// Content-Security-Policy (src/edumeet/csp.ts). A prerendered page has none.
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: 'edumeet Stats',
   description: 'edumeet WebRTC diagnostics dashboard, powered by ObserveRTC',
