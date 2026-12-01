@@ -25,6 +25,8 @@ export function isOpenPath(pathname: string): boolean {
     pathname === '/auth/login' ||
     pathname === '/auth/callback' ||
     pathname === '/auth/logout' ||
+    // The eduMEET sign-in page and its token exchange (AUTH_MODE=management).
+    pathname === '/auth/management' ||
     // The container's healthcheck. Says "ok" or not and nothing else to a
     // caller without a session.
     pathname === '/api/health'

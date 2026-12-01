@@ -29,7 +29,9 @@ missing, every request is answered with 503.
 
 Sign-in is OpenID Connect, against the provider the installation already has
 (for eduMEET, its Keycloak). Signing in is not enough to get in: the user must
-also hold the claim the operator names, a role, a group or an address.
+also hold the claim the operator names, a role, a group or an address. Or it is
+eduMEET's own accounts, with each tenant's admins seeing their own sites: see
+[With eduMEET accounts](#with-edumeet-accounts).
 
 | Variable | Purpose |
 |---|---|
@@ -101,6 +103,77 @@ OIDC_ALLOW_VALUES=stats-viewer
 - On the same host name as other applications, a script injected into one of
   them can call this dashboard with the user's session. A host name of its own
   keeps it apart.
+
+### With eduMEET accounts
+
+`AUTH_MODE=management` signs users in with the accounts of eduMEET's
+management server instead of an OIDC client. This is for a dashboard served
+under `/stats` on each of the installation's host names, next to the meetings,
+with one bucket for all tenants and no `S3_PREFIX` per tenant.
+
+| Variable | Purpose |
+|---|---|
+| `AUTH_MODE` | `management`. Unset or `oidc` is the OIDC sign-in above |
+| `MGMT_URL` | **Required.** The management server as the dashboard reaches it: `http://edumeet-management-server:3030` |
+| `AUTH_SECRET` | **Required.** Signs the session cookie, as above |
+| `AUTH_SESSION_TTL` | Seconds until the session is checked again. Default 1800, at most 28800 |
+| `S3_PROXY_STREAMS` | **Must be `true`.** A presigned URL stays valid for `S3_PRESIGN_TTL` after the session that asked for it has ended |
+| `S3_PREFIX` | Optional: the folder of the bucket that holds the host-name folders |
+
+The `OIDC_*` variables and `AUTH_PUBLIC_URL` must be unset. With both sign-ins
+configured, every request gets a 503.
+
+**Who gets in, and what they see.** The media node files every call under the
+host name the room was joined on, `<host>/<room>/<call>/…`. A session reads the
+folder of the host it was given on, and nothing else:
+
+- a super admin, on any host name;
+- a tenant admin or tenant owner, on a host name of their own tenant;
+- nobody else. That includes ordinary users, users without a tenant, and
+  anybody on a host name of another tenant.
+
+To see another site's calls, open the dashboard on that site.
+
+**The management server must be 4.2-20261111-stable or newer.** Which tenant a
+host name belongs to is the management server's answer, and the dashboard
+trusts it. Before that release a tenant admin could add any host name that no
+tenant had yet to their own tenant
+([GHSA-x96c-pff2-j6cj](https://github.com/edumeet/edumeet-management-server/security/advisories/GHSA-x96c-pff2-j6cj),
+fixed in edumeet-management-server `bc67842`), and would then see the calls
+filed under it. The dashboard does not check the server's version: do not point
+`MGMT_URL` at an older one.
+
+**How it works.** A user who is signed in to eduMEET on a site has the
+management server's token in that site's browser storage. The page
+`/auth/management` reads the token and sends it to the dashboard in an
+`Authorization` header. The dashboard then:
+
+1. asks the management server, with that same token, who the user is
+   (`GET /users/<id>`) and which tenant the host name belongs to
+   (`GET /tenantFQDNs`);
+2. on a yes, sets its own session cookie. The cookie is host-only, `Secure`,
+   `SameSite=Strict`, and valid for this host name only. It expires after
+   `AUTH_SESSION_TTL` and never later than the eduMEET token. The token itself
+   is not kept.
+
+When the session expires, the page renews it on its own, as long as the user is
+still signed in to eduMEET. A role taken away takes effect then.
+
+Details:
+- Every storage key is made inside the session's folder (`src/edumeet/scope.ts`).
+  Code that reaches storage outside a signed-in request throws; it does not
+  fall back to the whole bucket.
+- The token exchange and sign-out are accepted only from a page of the same
+  site: the `Origin` must be this host over https.
+- "Sign out" ends the dashboard's session. The eduMEET sign-in on that site
+  stays, so a cookie (`stats_signed_out`, `SameSite=Lax`, kept 400 days)
+  makes the next visit wait for a click on "Sign in" instead of signing in on
+  its own. Signing in clears it.
+- The dashboard shares its origin with eduMEET. A script injected into the
+  dashboard could therefore read the eduMEET token, and one injected into
+  eduMEET could use the dashboard.
+
+The adapter is `src/edumeet/` and its tests are in `scripts/managementAuth.test.ts`.
 
 ---
 

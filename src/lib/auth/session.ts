@@ -27,6 +27,8 @@ export interface Session {
   sub: string;
   /** What to show next to "Sign out". */
   name: string;
+  /** When the session ends, seconds since 1970: for the countdown next to the name. */
+  expiresAt?: number;
 }
 
 export interface LoginAttempt {
@@ -71,7 +73,48 @@ export function createSessionToken(settings: AuthSettings, session: Session): Pr
 export async function readSessionToken(secret: string, token: string | undefined): Promise<Session | null> {
   const payload = await verify(secret, SESSION_AUDIENCE, token);
   if (!payload || typeof payload.sub !== 'string' || !payload.sub) return null;
-  return { sub: payload.sub, name: typeof payload.name === 'string' ? payload.name : payload.sub };
+  return {
+    sub: payload.sub,
+    name: typeof payload.name === 'string' ? payload.name : payload.sub,
+    ...(typeof payload.exp === 'number' && { expiresAt: payload.exp }),
+  };
+}
+
+// ── The eduMEET sign-in (AUTH_MODE=management) ─────────────────────────────
+
+/**
+ * A session from the eduMEET sign-in. Its own audience, so an OIDC session
+ * cookie is never taken for one, and the host name it was given on: it reads
+ * that site's folder and is refused on any other host.
+ */
+const MANAGEMENT_AUDIENCE = 'management-session';
+
+export interface ManagementSession extends Session {
+  /** The host name (lower case, no port) the session was given on, and the storage folder it reads. */
+  host: string;
+}
+
+/** `expiresAt` in seconds since 1970; never later than the eduMEET token it came from. */
+export function createManagementSessionToken(secret: string, session: ManagementSession, expiresAt: number): Promise<string> {
+  return new SignJWT({ sub: session.sub, name: session.name, host: session.host })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(ISSUER)
+    .setAudience(MANAGEMENT_AUDIENCE)
+    .setIssuedAt()
+    .setExpirationTime(expiresAt)
+    .sign(key(secret));
+}
+
+export async function readManagementSessionToken(secret: string, token: string | undefined): Promise<ManagementSession | null> {
+  const payload = await verify(secret, MANAGEMENT_AUDIENCE, token);
+  if (!payload || typeof payload.sub !== 'string' || !payload.sub) return null;
+  if (typeof payload.host !== 'string' || !payload.host) return null;
+  return {
+    sub: payload.sub,
+    name: typeof payload.name === 'string' ? payload.name : payload.sub,
+    host: payload.host,
+    ...(typeof payload.exp === 'number' && { expiresAt: payload.exp }),
+  };
 }
 
 export function createLoginToken(settings: AuthSettings, attempt: LoginAttempt): Promise<string> {

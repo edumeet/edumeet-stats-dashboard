@@ -23,6 +23,8 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  */
 export async function GET(request: Request) {
   const auth = readAuthConfig();
+  // The eduMEET sign-in has no provider to come back from.
+  if (auth.mode === 'management') return new Response('Not found.\n', { status: 404 });
   if (auth.mode !== 'oidc') {
     return messagePage(503, 'Sign-in is not configured', 'The dashboard serves nothing until it is.');
   }
