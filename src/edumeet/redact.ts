@@ -28,8 +28,10 @@ const LABEL_KEY = /label$/i;
 const APP_LABEL_PARENTS = new Set(['dataChannels', 'dataProducers', 'dataConsumers']);
 /**
  * Fields that hold versions, which look like addresses (Chrome is 131.0.0.0):
- * these exact names only. A version anywhere else is masked like an address;
- * that costs a version number, never an address.
+ * these exact names only, and in them only where a version stands (see
+ * `maskInText`). A version anywhere else is masked like an address; that costs
+ * a version number, never an address. A value that is nothing but four dotted
+ * numbers cannot be told from a version, and stays.
  */
 const VERSION_KEYS = new Set(['version', 'userAgent', 'tlsVersion', 'browserVersion', 'osVersion', 'engineVersion']);
 /** Deeper than this, nothing is passed on: no sample nests so far. */
@@ -44,12 +46,15 @@ const IPV4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/;
  */
 const DOTTED = /(\d+)\.(\d+)(?:\.\d+){2,}/g;
 const IPV6 = /^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}$/i;
-/** IPv6 ending in dotted IPv4: `::ffff:81.166.12.34`, `64:ff9b::1.2.3.4`. */
-const IPV6_MIXED = /(?<![0-9a-f:])((?:[0-9a-f]{0,4}:){2,7})(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.?\d)/gi;
 /** The IPv4 forms of IPv6, whose first groups say nothing: `::ffff:`, `::`. */
 const IPV4_IN_IPV6 = /^(?:0{0,4}:){1,6}(?:ffff:)?$/i;
-/** Hex groups joined by colons, as long as they go: `remote:2001:db8:…` is one run. */
-const HEX_RUN = /[0-9a-f]*(?::[0-9a-f]*){2,}/gi;
+/**
+ * Hex groups joined by colons, as long as they go (`remote:2001:db8:…` is one
+ * run), together with the dotted numbers that follow them directly: the IPv4
+ * end of a mixed address (`::ffff:81.166.12.34`), a port or anything else
+ * written after it. One match, so no later step sees half an address.
+ */
+const HEX_RUN = /([0-9a-f]*(?::[0-9a-f]*){2,})((?:\.\d+)*)/gi;
 
 function maskIpv6(value: string): string {
   const [head, tail] = value.split('::');
@@ -73,30 +78,45 @@ export function maskAddress(value: string): string {
 
 /**
  * A run of hex groups that may be, or hold, an IPv6 address: one with `::`,
- * or six groups or more, so a clock time (12:34:56) is not one. An address is
- * cut to its first four groups; a longer run (a word before it, a key
- * fingerprint) to its own first four. Masking too much costs a word, too
- * little an address.
+ * or six groups or more, so a clock time (12:34:56.789) is not one and is left
+ * to the next step with its dotted end. An address is cut to its first four
+ * groups; a longer run (a word before it, a key fingerprint) to its own first
+ * four. Masking too much costs a word, too little an address.
+ *
+ * With dotted numbers after it, the run's last group and those are its IPv4
+ * end: masked with it, whatever its prefix, however the first number is
+ * written (`0081`) and whatever follows (`.5000`). Of the IPv4 forms
+ * (`::ffff:`), the prefix says nothing and the IPv4 half keeps its own first
+ * half; of any other, the first four groups stay. Dotted numbers after a run
+ * that is an address are never passed on.
  */
-function maskHexRun(run: string, offset: number, text: string): string {
-  if (!run.includes('::') && run.split(':').length < 6) return run;
-  // The IPv6 half of a mixed address: masked whole, with its IPv4 half, next.
-  // Only when an address follows: three more numbers, and nothing dotted after.
-  if (/:\d{1,3}$/.test(run) && /^(\.\d{1,3}){3}(?!\.?\d)/.test(text.slice(offset + run.length))) return run;
+function maskHexRun(match: string, run: string, dotted: string): string {
+  if (!run.includes('::') && run.split(':').length < 6) return match;
+  const numbers = dotted === '' ? [] : dotted.slice(1).split('.');
+  const end = run.lastIndexOf(':') + 1;
+  const last = run.slice(end);
+  if (numbers.length >= 3 && /^\d+$/.test(last)) {
+    const prefix = run.slice(0, end);
+    return IPV4_IN_IPV6.test(prefix) ? `${prefix}${last}.${numbers[0]}.x.x` : maskIpv6(`${prefix}0:0`);
+  }
   const groups = run.split(':');
   const oneAddress = groups.length <= 8 && run.split('::').length <= 2 && groups.every((g) => g.length <= 4);
   return oneAddress ? maskIpv6(run) : `${groups.slice(0, 4).join(':')}::x`;
 }
 
-/** Addresses inside a longer string (a candidate line, a URL, an event text). */
-function maskInText(value: string): string {
-  // Runs first, leaving mixed addresses whole; then those; then plain IPv4.
-  return value
-    .replace(HEX_RUN, maskHexRun)
-    .replace(IPV6_MIXED, (_m, prefix: string, a: string, b: string) =>
-      IPV4_IN_IPV6.test(prefix) ? `${prefix}${a}.${b}.x.x` : maskIpv6(`${prefix}0:0`),
-    )
-    .replace(DOTTED, '$1.$2.x.x');
+/**
+ * Addresses inside a longer string (a candidate line, a URL, an event text).
+ *
+ * `versions` is for the fields that hold versions (`VERSION_KEYS`): there, four
+ * dotted numbers are kept where a version stands, as the whole value
+ * (`131.0.6778.86`) or right after a product's slash (`Chrome/131.0.0.0`).
+ * Anywhere else in such a field they are masked like everywhere.
+ */
+function maskInText(value: string, versions = false): string {
+  // Hex runs first, each with its dotted end; then what is left of plain IPv4.
+  return value.replace(HEX_RUN, maskHexRun).replace(DOTTED, (match: string, a: string, b: string, offset: number, text: string) =>
+    versions && (text.trim() === match || text[offset - 1] === '/') ? match : `${a}.${b}.x.x`,
+  );
 }
 
 /** Would a room owner see this text changed? Then it cannot name a room for them. */
@@ -107,17 +127,18 @@ export const isMaskedText = (value: string): boolean => maskInText(value) !== va
  * redacted, and written back. Anything else is text.
  */
 function walkString(value: string, parentKey: string | undefined, depth: number): string {
+  const versions = parentKey !== undefined && VERSION_KEYS.has(parentKey);
   const trimmed = value.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      return maskInText(value);
+      return maskInText(value, versions);
     }
     if (parsed !== null && typeof parsed === 'object') return JSON.stringify(walk(parsed, parentKey, depth + 1));
   }
-  return maskInText(value);
+  return maskInText(value, versions);
 }
 
 function walk(value: unknown, parentKey: string | undefined, depth = 0): unknown {
@@ -133,7 +154,7 @@ function walk(value: unknown, parentKey: string | undefined, depth = 0): unknown
         continue;
       }
       // Keys too: a map may be keyed by address.
-      out[maskInText(key)] = VERSION_KEYS.has(key) && typeof item === 'string' ? item : walk(item, key, depth + 1);
+      out[maskInText(key)] = walk(item, key, depth + 1);
     }
     return out;
   }

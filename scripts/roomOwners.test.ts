@@ -368,6 +368,41 @@ await check('versions are kept by exact field name only', () => {
   assert.equal(out.version, '131.0.0.0');
 });
 
+await check('a mixed address is masked whole: with a port or more numbers after it, a first number written long, a prefix too long', () => {
+  const text = (value: string) => (redact({ t: value }) as { t: string }).t;
+  assert.equal(text('::ffff:81.166.12.34.5000'), '::ffff:81.166.x.x');
+  assert.equal(text('::ffff:0081.166.12.34'), '::ffff:0081.166.x.x');
+  assert.equal(text('::ffff:81.166.12.34:443'), '::ffff:81.166.x.x:443');
+  assert.equal(text('[::ffff:81.166.12.34]:5000'), '[::ffff:81.166.x.x]:5000');
+  assert.equal(text('64:ff9b::81.166.12.34.5'), '64:ff9b:0:0::x');
+  assert.equal(text('2001:db8:1:2:3:4:81.166.12.34.5000'), '2001:db8:1:2::x');
+  // Nine groups are no address, but they hold one.
+  assert.equal(text('2001:db8:1:2:3:4:5:6:81.166.12.34'), '2001:db8:1:2::x');
+  // Numbers after a plain IPv6 address go with it.
+  assert.equal(text('2001:db8:1:2:3:4:5:6.5'), '2001:db8:1:2::x');
+  // A clock time with a fraction is no address, and the IPv4 next to it still is one.
+  assert.equal(text('at 12:34:56.789 from 81.166.12.34.5000'), 'at 12:34:56.789 from 81.166.x.x');
+  // No form of it leaves the second half of either address readable.
+  for (const prefix of ['', 'x', 'ip_', 'remote:', '::ffff:', '::ffff:00', '::', '64:ff9b::', '2001:db8:a1:b2:c3:d4:', '[', 'udp ', '/', '.', ':', '1.']) {
+    for (const suffix of ['', '.5000', '.5', ':443', ']:5000', '/24', ':1:2', '.', '::', '%eth0']) {
+      for (const address of ['81.166.212.234', '2001:db8:a1:b2:c3:d4:e5:f6', '::ffff:81.166.212.234']) {
+        const shown = text(`${prefix}${address}${suffix}`).replace('2001:db8:a1:b2', '');
+        assert.doesNotMatch(shown, /212|234|c3|d4|e5|f6/, `${prefix}${address}${suffix}`);
+      }
+    }
+  }
+});
+
+await check('in a version field only a version is kept: the whole value, or after a product\'s slash', () => {
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.86';
+  assert.deepEqual(redact({ userAgent: UA, version: '131.0.6778.86', browserVersion: ' 17.1.2.3 ' }), { userAgent: UA, version: '131.0.6778.86', browserVersion: ' 17.1.2.3 ' });
+  // Anything else in such a field is treated like any other text.
+  assert.deepEqual(redact({ userAgent: 'x 81.166.12.34 2001:db8:1:2:3:4:5:6 Chrome/131.0.0.0' }), { userAgent: 'x 81.166.x.x 2001:db8:1:2::x Chrome/131.0.0.0' });
+  assert.deepEqual(redact({ version: 'built on 81.166.12.34' }), { version: 'built on 81.166.x.x' });
+  assert.deepEqual(redact({ userAgent: '{"deviceId":"abc","label":"Logitech","ip":"81.166.12.34"}' }), { userAgent: '{"ip":"81.166.x.x"}' });
+  assert.deepEqual(redact({ meta: { version: ['81.166.12.34 and more'] } }), { meta: { version: ['81.166.x.x and more'] } });
+});
+
 await check('a payload kept as a JSON string, as older samples do, is redacted as JSON', () => {
   const payload = JSON.stringify({ label: 'Logitech BRIO', deviceId: 'abc', groupId: 'def', kind: 'videoinput', nested: JSON.stringify({ ip: '81.166.12.34' }) });
   const out = redact({ clientMetaItems: [{ type: 'MEDIA_DEVICE', payload }] }) as { clientMetaItems: Array<{ payload: string }> };
