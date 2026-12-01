@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { guarded } from '@/lib/auth/guard';
 import { keySegments } from '@/lib/keys';
-import { clientStreamKey, clientStreamPath, presignGet, storageConfig } from '@/lib/s3';
-import { partsOf } from '@/edumeet/clientParts';
+import { clientStreamKey, clientStreamPath, objectExists, presignGet, storageConfig } from '@/lib/s3';
+import { clientFileNames, partsOf } from '@/edumeet/clientParts';
 import { listFolder } from '@/edumeet/folderListing';
 
 /**
@@ -50,11 +50,10 @@ export const GET = guarded(async (
     if (!clientStreamKey(roomId, callId, clientId)) return NextResponse.json({ stats: [] }, { status: 400 });
 
     // edumeet: the client's file and its parts, `<id>~<ms>.jsonl`, oldest first
-    // (src/edumeet/clientParts.ts). Listed rather than guessed, so only objects
-    // that exist get a URL, and by the client's own prefix, so the other clients
-    // of a big call do not count.
-    const { objects } = await listFolder(`${roomId}/${callId}/${clientId}`);
-    const names = objects.map(({ key }) => key.split('/').at(-1) ?? '');
+    // (src/edumeet/clientParts.ts). Asked for rather than guessed, so only
+    // objects that exist get a URL, and by the client's own two names, so no
+    // other client of a big call counts, not even one whose id starts the same.
+    const names = await clientFileNames(`${roomId}/${callId}`, clientId, objectExists, listFolder);
     const parts = partsOf(names, clientId).map((name) => name.slice(0, -'.jsonl'.length));
     if (parts.length === 0) return NextResponse.json({ stats: [] }, { status: 404 });
 

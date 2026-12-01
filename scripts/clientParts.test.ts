@@ -10,7 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { MAX_PARTS, clientFileOf, groupClients, joinParts, partsOf } from '../src/edumeet/clientParts.ts';
+import { MAX_PARTS, clientFileNames, clientFileOf, groupClients, joinParts, partsOf } from '../src/edumeet/clientParts.ts';
 import { buildCallSession } from '../src/utils/callModel.ts';
 
 let passed = 0;
@@ -78,6 +78,30 @@ check('an old address naming one part still opens that part', () => {
   assert.deepEqual(partsOf([`${ID}.jsonl`, `${ID}~20.jsonl`], `${ID}~20`), [`${ID}~20.jsonl`]);
   assert.deepEqual(partsOf([`${ID}.jsonl`], `${ID}~20`), []);
 });
+
+{
+  // Storage with a client, one whose id starts the same, and many of those.
+  const stored = [`${ID}.jsonl`, `${ID}~20.jsonl`, `${ID}~300.jsonl`, `${ID}0.jsonl`, `${ID}0~5.jsonl`, `${ID}~20.jsonl.bak`];
+  const asked: string[] = [];
+  const exists = async (key: string) => { asked.push(`exists ${key}`); return stored.includes(key.split('/').at(-1) ?? ''); };
+  const list = async (prefix: string) => {
+    asked.push(`list ${prefix}`);
+    const start = prefix.split('/').at(-1) ?? '';
+    return { objects: stored.filter((name) => name.startsWith(start)).map((name) => ({ key: `room/call/${name}` })) };
+  };
+  const names = await clientFileNames('room/call', ID, exists, list);
+  const old = await clientFileNames('room/call', `${ID}~20`, exists, list);
+  const none = await clientFileNames('room/call', 'nobody', exists, list);
+  check('storage is asked for the client\'s own two names, not for everything that starts with its id', () => {
+    assert.deepEqual(asked.slice(0, 2).sort(), [`exists room/call/${ID}.jsonl`, `list room/call/${ID}~`]);
+    assert.deepEqual(partsOf(names, ID), [`${ID}.jsonl`, `${ID}~20.jsonl`, `${ID}~300.jsonl`]);
+    // The client whose id starts the same was not listed at all.
+    assert.ok(!names.some((name) => name.startsWith(`${ID}0`)));
+    // An old address naming one part, and a client that is not there.
+    assert.deepEqual(partsOf(old, `${ID}~20`), [`${ID}~20.jsonl`]);
+    assert.deepEqual(partsOf(none, 'nobody'), []);
+  });
+}
 
 check(`at most ${MAX_PARTS} parts, the newest`, () => {
   const names = Array.from({ length: MAX_PARTS + 20 }, (_, i) => `${ID}~${i}.jsonl`);

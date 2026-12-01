@@ -69,6 +69,26 @@ export function partsOf(names: string[], clientId: string): string[] {
 }
 
 /**
+ * The file names of one client as storage has them: `<clientId>.jsonl`, asked
+ * for by its name, and the parts, listed under `<clientId>~`.
+ *
+ * Not everything whose name begins with the id: that would also list the
+ * files of every client whose id only starts the same, and with enough of
+ * those ahead of them the client's own parts would fall outside the pages a
+ * listing reads.
+ */
+export async function clientFileNames(
+  folder: string,
+  clientId: string,
+  exists: (key: string) => Promise<boolean>,
+  list: (prefix: string) => Promise<{ objects: Array<{ key: string }> }>,
+): Promise<string[]> {
+  const plain = `${clientId}.jsonl`;
+  const [hasPlain, parts] = await Promise.all([exists(`${folder}/${plain}`), list(`${folder}/${clientId}~`)]);
+  return [...(hasPlain ? [plain] : []), ...parts.objects.map(({ key }) => key.split('/').at(-1) ?? '')];
+}
+
+/**
  * The parts' texts as one JSONL text.
  *
  * Each line is a sample of its own. A part can end in the middle of a line, as
