@@ -9,10 +9,14 @@
  * marks with this request's nonce, and what they load (`strict-dynamic`).
  *
  * `CSP_MODE`:
- *   report-only  (default) the browser reports what the policy would block,
- *                to `<base>/auth/csp-report`, and blocks nothing;
+ *   report-only  the browser reports what the policy would block, to
+ *                `<base>/auth/csp-report`, and blocks nothing;
  *   enforce      the browser blocks it;
  *   off          no policy.
+ * Unset, or anything else: `enforce` with eduMEET accounts
+ * (`AUTH_MODE=management`), `report-only` otherwise. With eduMEET accounts the
+ * dashboard is always on the meetings' origin, and no installation of it is
+ * older than the policy, so there is nothing to watch first.
  *
  * Styles may be inline: the charts (d3) set them on the elements they draw.
  * The stats worker is started from a blob, hence `worker-src blob:`. Without
@@ -27,10 +31,15 @@ import { AUTH_HANDLERS } from '../lib/auth/gate.ts';
 
 export type CspMode = 'report-only' | 'enforce' | 'off';
 
+/** Is the sign-in the one with eduMEET accounts? Read as the sign-in reads it. */
+const withEdumeetAccounts = (env: Record<string, string | undefined>): boolean =>
+  (env.AUTH_MODE ?? '').trim().toLowerCase() === 'management';
+
 export function cspMode(env: Record<string, string | undefined> = process.env): CspMode {
   const value = (env.CSP_MODE ?? '').trim().toLowerCase();
-  if (value === 'enforce' || value === 'off') return value;
-  return 'report-only';
+  if (value === 'enforce' || value === 'off' || value === 'report-only') return value;
+  // A mistyped value gets the default too: with eduMEET accounts, the strict one.
+  return withEdumeetAccounts(env) ? 'enforce' : 'report-only';
 }
 
 export const cspHeaderName = (mode: CspMode): string =>
@@ -81,7 +90,7 @@ export function apiSource(base: string | undefined = process.env.NEXT_PUBLIC_API
  * logout page "Sign out" ends on (a redirect a form's target must allow too).
  */
 export function formTargets(env: Record<string, string | undefined> = process.env): string[] {
-  if ((env.AUTH_MODE ?? '').trim().toLowerCase() === 'management' || !env.OIDC_ISSUER) return [];
+  if (withEdumeetAccounts(env) || !env.OIDC_ISSUER) return [];
   try {
     return [new URL(env.OIDC_ISSUER).origin];
   } catch {

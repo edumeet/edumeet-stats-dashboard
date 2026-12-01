@@ -109,7 +109,8 @@ OIDC_ALLOW_VALUES=stats-viewer
   `CSP_MODE=off` sends no policy. Run report-only for a while, read the
   `[csp]` lines, then enforce. Under eduMEET this matters more: the dashboard
   shares its origin with the meetings, whose sign-in token is in the browser's
-  storage.
+  storage. So with eduMEET accounts (`AUTH_MODE=management`) the default is
+  `enforce`: do not turn it down there.
 
 ---
 

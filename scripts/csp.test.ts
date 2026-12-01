@@ -24,6 +24,18 @@ check('report-only unless told otherwise', () => {
   assert.equal(cspHeaderName('enforce'), 'Content-Security-Policy');
 });
 
+check('with eduMEET accounts: enforced unless told otherwise, also for a mistyped mode', () => {
+  const accounts = { AUTH_MODE: ' Management ' };
+  assert.equal(cspMode(accounts), 'enforce');
+  assert.equal(cspMode({ ...accounts, CSP_MODE: '' }), 'enforce');
+  assert.equal(cspMode({ ...accounts, CSP_MODE: 'enforced' }), 'enforce');
+  assert.equal(cspMode({ ...accounts, CSP_MODE: 'report-only' }), 'report-only');
+  assert.equal(cspMode({ ...accounts, CSP_MODE: 'off' }), 'off');
+  // The OIDC sign-in, named or not, keeps the default it had.
+  assert.equal(cspMode({ AUTH_MODE: 'oidc' }), 'report-only');
+  assert.equal(cspMode({ AUTH_MODE: 'oidc', CSP_MODE: 'enforced' }), 'report-only');
+});
+
 check('scripts only with the nonce, nothing inline, no other origin', () => {
   const policy = buildCsp('abc', '/stats', { S3_PROXY_STREAMS: 'true' }, '');
   const directive = (name: string) => policy.split('; ').find((d) => d.startsWith(`${name} `));
