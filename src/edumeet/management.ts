@@ -226,10 +226,14 @@ export const MAX_ROOMS_CHARS = 2000;
 const MAX_ROOM_LOOKUPS = 200;
 /**
  * Ownership rows are read in pages of what the management server gives at
- * most (its `paginate.max`, 50 by default), up to this many rows.
+ * most (its `paginate.max`, 50 by default), up to this many rows, the newest
+ * rooms first. So past the bound it is the oldest rooms that stay unread, and
+ * only the newest `MAX_ROOM_LOOKUPS` are looked up in any case.
  */
 const MAX_OWNER_ROWS = 500;
 const OWNER_PAGES = 20;
+/** Newest rooms first; the row's own id settles two rows of one room. */
+const OWNER_ORDER = '&$sort[roomId]=-1&$sort[id]=-1';
 /**
  * Names that are no room of anybody's: the folder the media node files a call
  * under when its room name is unusable (anybody's calls), and the fixed API
@@ -240,7 +244,7 @@ const NOT_A_ROOM = new Set(['unknown-room', 'health', 'session']);
 
 export interface OwnedRoomsResult {
   rooms: OwnedRoom[];
-  /** More rooms than one session carries: the newest are kept. */
+  /** More rooms than are read or one session carries: the newest are kept. */
   cut: boolean;
 }
 
@@ -265,9 +269,12 @@ export async function ownedRooms(
 
   const roomIds = new Set<string>();
   // Paged by what arrives, not by what was asked for: the server may give fewer.
+  // In one fixed order, which pages by `$skip` need, the highest room ids first.
   let skip = 0;
+  // Rows the server has beyond those read.
+  let unread = false;
   for (let page = 0; page < OWNER_PAGES && skip < MAX_OWNER_ROWS; page++) {
-    const res = await askManagement(settings, `roomOwners?userId=${sub}&$limit=50&$skip=${skip}`, token, fetcher);
+    const res = await askManagement(settings, `roomOwners?userId=${sub}&$limit=50&$skip=${skip}${OWNER_ORDER}`, token, fetcher);
     if (res.status === 401) return 'unauthenticated';
     if (!res.ok) return 'unavailable';
     const body = (await res.json()) as unknown;
@@ -278,7 +285,8 @@ export async function ownedRooms(
     skip += rows.length;
     const total = paged ? Number((body as { total?: unknown }).total) : NaN;
     // An unpaged answer is all of it; a paged one says how many there are.
-    if (!paged || rows.length === 0 || !Number.isFinite(total) || skip >= total) break;
+    unread = paged && rows.length > 0 && Number.isFinite(total) && skip < total;
+    if (!unread) break;
   }
 
   const ids = [...roomIds].filter((id) => /^\d{1,18}$/.test(id));
@@ -325,7 +333,7 @@ export async function ownedRooms(
     if (chars > MAX_ROOMS_CHARS) break;
     kept.push(room);
   }
-  return { rooms: kept, cut: kept.length < rooms.length || ids.length > lookups.length };
+  return { rooms: kept, cut: kept.length < rooms.length || ids.length > lookups.length || unread };
 }
 
 // ── The exchange ────────────────────────────────────────────────────────────

@@ -1,9 +1,10 @@
 import { GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { isCallSummaryName } from '../schema/CallSummary.ts';
 import { withoutBasePath } from '../lib/basePath.ts';
+import { keySegments } from '../lib/keys.ts';
 import type { ManagementSession } from '../lib/auth/session.ts';
 import { bucketName, s3Client, storageConfig, toStorageKey } from '../lib/s3.ts';
-import { redact, redactJsonLines } from './redact.ts';
+import { isMaskedText, redact, redactJsonLines } from './redact.ts';
 import { runInFolder } from './scope.ts';
 
 /**
@@ -29,19 +30,37 @@ const json = (status: number, error: string): Response =>
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 
+/** The request's path below the build's sub-path, as it came. */
+const apiPath = (request: Request): string => withoutBasePath(new URL(request.url).pathname);
+
 /**
- * `/api/<room>/<call>/…` as decoded segments, or `null` for a path that does
- * not decode or is not under `/api`: every guarded route is, and a path read
- * any other way must not pass for the room list.
+ * `/api/<room>/<call>/…` as its parts, or `null` for a path that is not under
+ * `/api` (every guarded route is, and a path read any other way must not pass
+ * for the room list) or has a part that is no key segment.
+ *
+ * Next decodes each part once before a route gets it. Most routes then read it
+ * with `keySegments`, which decodes once more; the `raw` route does not. So a
+ * part that still holds a `%` after one decoding would name two things, and is
+ * refused: then this check and every route mean the same room and call. What
+ * is left is checked as the routes check it: no separator, no control
+ * character, not `.` or `..`, not empty.
  */
-function apiSegments(request: Request): string[] | null {
-  const path = withoutBasePath(new URL(request.url).pathname);
+function apiSegments(path: string): string[] | null {
   if (path !== '/api' && !path.startsWith('/api/')) return null;
-  try {
-    return path.slice('/api'.length).split('/').filter(Boolean).map(decodeURIComponent);
-  } catch {
-    return null;
+  const rest = path.slice('/api'.length).replace(/^\//, '').replace(/\/$/, '');
+  if (rest === '') return [];
+  const params: string[] = [];
+  for (const part of rest.split('/')) {
+    let param: string;
+    try {
+      param = decodeURIComponent(part);
+    } catch {
+      return null;
+    }
+    if (param.includes('%')) return null;
+    params.push(param);
   }
+  return keySegments(...params);
 }
 
 /** When calls already read began, by their whole storage key; `null` for not known. */
@@ -196,7 +215,8 @@ export async function serveRoomOwner(
   // One bound per name, the newest, also for a session from before names were made unique.
   const rooms = new Map<string, number>();
   for (const r of session.rooms ?? []) rooms.set(r.name, Math.max(r.since, rooms.get(r.name) ?? -Infinity));
-  const segments = apiSegments(request);
+  const path = apiPath(request);
+  const segments = apiSegments(path);
   if (segments === null) return json(400, 'Not a readable path.');
 
   const [room, call] = segments;
@@ -204,10 +224,16 @@ export async function serveRoomOwner(
   if (segments.length === 0 && new URL(request.url).searchParams.has('recent')) {
     return json(403, 'Recent calls are not available to room owners yet. Open your room from the room list.');
   }
-  const onlyRooms = segments.length === 0 || (segments.length === 1 && segments[0] === 'session');
+  // The session route by its path as it came: an encoded spelling of it is a room name to Next.
+  const onlyRooms = segments.length === 0 || path === '/api/session';
   if (!onlyRooms) {
     const since = room === undefined ? undefined : rooms.get(room);
     if (since === undefined) return json(404, 'Not found.');
+    // A name the redaction changes cannot be both masked in an answer and
+    // asked for again by it. Such a call, client or object is not shown to a
+    // room owner, like a room by such a name (`ownedRooms`): not listed, and
+    // not found. The ids eduMEET makes are UUIDs, which are never changed.
+    if (segments.some(isMaskedText)) return json(404, 'Not found.');
     if (call !== undefined) {
       const ok = await runInFolder(session.host, () => callSince(room, call, since), { rooms, call: { room, call } });
       if (!ok) return json(404, 'Not found.');
@@ -230,7 +256,7 @@ export async function serveRoomOwner(
         while (next < body.calls!.length && !request.signal.aborted) {
           const at = next++;
           const id = body.calls![at]?.id;
-          if (typeof id === 'string' && id && !id.includes('/')) {
+          if (typeof id === 'string' && id && !id.includes('/') && !isMaskedText(id)) {
             keep[at] = await runInFolder(session.host, () => callSince(room, id, since), { rooms, call: { room, call: id } });
           }
         }
@@ -242,6 +268,20 @@ export async function serveRoomOwner(
       await Promise.all(Array.from({ length: Math.min(MAX_CHECKS_AT_ONCE, body.calls.length) }, worker));
       body.calls = body.calls.filter((_, i) => keep[i]);
       if (cut) body.truncated = true;
+    }
+    return redacted(new Response(JSON.stringify(body), { status: response.status, headers: response.headers }));
+  }
+  // A call's own lists: what the page asks for next by name.
+  if (!onlyRooms && segments.length === 2 && response.ok && (response.headers.get('content-type') ?? '').includes('application/json')) {
+    const body = (await response.json()) as Record<string, unknown>;
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      if (Array.isArray(body.clients)) {
+        body.clients = body.clients.filter((c: { clientId?: unknown }) => typeof c?.clientId === 'string' && !isMaskedText(c.clientId));
+      }
+      for (const list of ['routerIds', 'objectNames']) {
+        const names = body[list];
+        if (Array.isArray(names)) body[list] = names.filter((name) => typeof name === 'string' && !isMaskedText(name));
+      }
     }
     return redacted(new Response(JSON.stringify(body), { status: response.status, headers: response.headers }));
   }

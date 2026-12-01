@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { readAuthConfig, type ManagementSettings } from '../src/lib/auth/config.ts';
 import { guarded } from '../src/lib/auth/guard.ts';
 import { createManagementSessionToken, readManagementSessionToken, type ManagementSession } from '../src/lib/auth/session.ts';
-import { exchangeToken, managementCookie, managementCookieName, requestHost, type ManagementUser } from '../src/edumeet/management.ts';
+import { exchangeToken, managementCookie, managementCookieName, ownedRooms, requestHost, type ManagementUser } from '../src/edumeet/management.ts';
 import { maskAddress, redact, redactJsonLines } from '../src/edumeet/redact.ts';
 import { assertKeyInScope, filterListing, runInFolder } from '../src/edumeet/scope.ts';
 import { getObjectStream, listFolders, listObjects } from '../src/lib/s3.ts';
@@ -82,7 +82,7 @@ function fakeManagement(answers: Record<string, { status: number; body?: unknown
 const OWNER_ANSWERS = {
   '/users/3': { status: 200, body: plain },
   '/tenantFQDNs?fqdn=a.test': { status: 200, body: { data: [{ fqdn: 'a.test', tenantId: '1' }] } },
-  '/roomOwners?userId=3&$limit=50&$skip=0': {
+  '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': {
     status: 200,
     body: { data: [{ roomId: '1', userId: '3' }, { roomId: '2', userId: '3' }, { roomId: '3', userId: '3' }, { roomId: '9', userId: '7' }] },
   },
@@ -106,7 +106,7 @@ await check('on a site of another tenant, or without rooms, an ordinary user get
     fakeManagement({ ...OWNER_ANSWERS, '/tenantFQDNs?fqdn=b.test': { status: 200, body: { data: [{ fqdn: 'b.test', tenantId: '2' }] } } }));
   assert.equal(other.status, 'forbidden');
   const none = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW,
-    fakeManagement({ ...OWNER_ANSWERS, '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [] } } }));
+    fakeManagement({ ...OWNER_ANSWERS, '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { data: [] } } }));
   assert.deepEqual(none, { status: 'forbidden', reason: 'no-rooms' });
 });
 
@@ -114,7 +114,7 @@ await check('many rooms with long names: the cookie stays under 4 KB, the newest
   const name = (i: number) => `r${String(i).padStart(3, '0')}${'x'.repeat(124)}`;
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: Array.from({ length: 40 }, (_, i) => ({ roomId: String(i + 1), userId: '3' })) } },
+    '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { data: Array.from({ length: 40 }, (_, i) => ({ roomId: String(i + 1), userId: '3' })) } },
   };
   for (let i = 1; i <= 40; i++) answers[`/rooms/${i}`] = { status: 200, body: { id: String(i), name: name(i), tenantId: '1', createdAt: String(1796000000000 + i) } };
   const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
@@ -129,10 +129,10 @@ await check('ownership rows in pages of what the server gives: 50 at a time, unt
   const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ roomId: String(from + i), userId: '3' }));
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { total: 70, data: rows(101, 50) } },
+    '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { total: 70, data: rows(101, 50) } },
     // The server may give fewer than asked for: the next page starts after what came.
-    '/roomOwners?userId=3&$limit=50&$skip=50': { status: 200, body: { total: 70, data: rows(151, 15) } },
-    '/roomOwners?userId=3&$limit=50&$skip=65': { status: 200, body: { total: 70, data: rows(166, 5) } },
+    '/roomOwners?userId=3&$limit=50&$skip=50&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { total: 70, data: rows(151, 15) } },
+    '/roomOwners?userId=3&$limit=50&$skip=65&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { total: 70, data: rows(166, 5) } },
   };
   answers['/rooms/170'] = { status: 200, body: { id: '170', name: 'last-room', tenantId: '1', createdAt: '1796000000000' } };
   const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
@@ -140,10 +140,44 @@ await check('ownership rows in pages of what the server gives: 50 at a time, unt
   assert.deepEqual(result.session.rooms, [{ name: 'last-room', since: 1796000000000 }]);
 });
 
+await check('more ownership rows than are read: asked newest first, so the oldest stay unread, and it is said', async () => {
+  const ORDER = '&$sort[roomId]=-1&$sort[id]=-1';
+  // 620 rows, rooms 1000 down to 381, as the server gives them in that order.
+  const answers: Record<string, { status: number; body?: unknown }> = { ...OWNER_ANSWERS };
+  for (let skip = 0; skip < 620; skip += 50) {
+    const data = Array.from({ length: Math.min(50, 620 - skip) }, (_, i) => ({ roomId: String(1000 - skip - i), userId: '3' }));
+    answers[`/roomOwners?userId=3&$limit=50&$skip=${skip}${ORDER}`] = { status: 200, body: { total: 620, data } };
+  }
+  answers['/rooms/1000'] = { status: 200, body: { id: '1000', name: 'newest-room', tenantId: '1', createdAt: '1796000000000' } };
+  // Among the rows read, but not among the 200 newest rooms looked up.
+  answers['/rooms/700'] = { status: 200, body: { id: '700', name: 'older-room', tenantId: '1', createdAt: '1795000000000' } };
+  const asked: string[] = [];
+  const management = fakeManagement(answers);
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname + url.search);
+    return management(input);
+  }) as typeof fetch;
+  const owned = await ownedRooms(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), '3', plain, fetcher);
+  assert.ok(typeof owned === 'object', String(owned));
+  assert.deepEqual(owned.rooms, [{ name: 'newest-room', since: 1796000000000 }]);
+  assert.equal(owned.cut, true);
+  const pages = asked.filter((a) => a.startsWith('/roomOwners'));
+  // Ten pages, 500 rows, each in the fixed order; the eleventh is not asked for.
+  assert.equal(pages.length, 10);
+  assert.ok(pages.every((a) => a.endsWith(ORDER)), pages[0]);
+  assert.equal(pages.at(-1), `/roomOwners?userId=3&$limit=50&$skip=450${ORDER}`);
+  assert.ok(asked.includes('/rooms/801') && !asked.includes('/rooms/800'));
+
+  // All rows read and all rooms looked up: nothing was cut.
+  const all = await ownedRooms(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), '3', plain, fakeManagement(OWNER_ANSWERS));
+  assert.ok(typeof all === 'object' && all.cut === false, JSON.stringify(all));
+});
+
 await check('the media node\'s shared folder and a name the redaction changes are no room of anybody\'s', async () => {
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '4', userId: '3' }, { roomId: '5', userId: '3' }] } },
+    '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '4', userId: '3' }, { roomId: '5', userId: '3' }] } },
     '/rooms/4': { status: 200, body: { id: '4', name: 'unknown-room', tenantId: '1', createdAt: '1796000000000' } },
     '/rooms/5': { status: 200, body: { id: '5', name: '81.166.12.34', tenantId: '1', createdAt: '1796000000000' } },
   };
@@ -155,7 +189,7 @@ await check('the media node\'s shared folder and a name the redaction changes ar
 await check('the fixed API routes are no room either: health, session', async () => {
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '6', userId: '3' }, { roomId: '7', userId: '3' }] } },
+    '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '6', userId: '3' }, { roomId: '7', userId: '3' }] } },
     '/rooms/6': { status: 200, body: { id: '6', name: 'health', tenantId: '1', createdAt: '1796000000000' } },
     '/rooms/7': { status: 200, body: { id: '7', name: 'session', tenantId: '1', createdAt: '1796000000000' } },
   };
@@ -167,7 +201,7 @@ await check('the fixed API routes are no room either: health, session', async ()
 await check('two rooms by the same name: one entry, the newest bound', async () => {
   const answers: Record<string, { status: number; body?: unknown }> = {
     ...OWNER_ANSWERS,
-    '/roomOwners?userId=3&$limit=50&$skip=0': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '8', userId: '3' }] } },
+    '/roomOwners?userId=3&$limit=50&$skip=0&$sort[roomId]=-1&$sort[id]=-1': { status: 200, body: { data: [{ roomId: '1', userId: '3' }, { roomId: '8', userId: '3' }] } },
     '/rooms/8': { status: 200, body: { id: '8', name: 'room-1', tenantId: '1', createdAt: '1796100000000' } },
   };
   const result = await exchangeToken(settings(), fakeToken({ sub: '3', exp: NOW / 1000 + 3600 }), requestHost('a.test')!, NOW, fakeManagement(answers));
@@ -380,6 +414,9 @@ const OBJECTS: Record<string, { body: string; at: string }> = {
   'a.test/room-1/whole-call/c1.jsonl': { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/whole-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   'a.test/room-2/x-call/c1.jsonl': { body: '{}\n', at: '2026-11-30T11:00:00Z' },
+  // Ended, with a part, begun after the room: all a call needs. But its id is shaped like an address.
+  [`a.test/room-1/10.20.30.40/c1~${Date.parse('2026-11-30T10:30:00Z')}.jsonl`]: { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' },
+  'a.test/room-1/10.20.30.40/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' },
   // Ended, begun after the room by its summary, but without a single part.
   'a.test/room-1/noparts-call/call-summary-s1.json': { body: summary(Date.parse('2026-11-30T10:30:00Z'), []), at: '2026-11-30T11:00:00Z' },
   'a.test/room-1/noparts-call/mediasoup-router-r1.json': { body: '{}', at: '2026-11-30T11:00:00Z' },
@@ -581,6 +618,91 @@ try {
       const cookie = await cookieFor(OWNER);
       const odd = new Request('http://dashboard/elsewhere/room-2', { headers: { host: 'a.test', cookie } });
       assert.equal((await listRooms(odd, {})).status, 400);
+    });
+  });
+
+  await check('a path part that decodes to a separator, a control character or nothing readable: 400, and storage is not asked', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      const before = storageRequests;
+      for (const path of [
+        '/api/room-1/new-call%2Fc1',
+        '/api/room-1/new-call%2F..%2Fold-call',
+        '/api/room-1/new-call%5Cc1',
+        '/api/room-1/new-call%00',
+        '/api/room-1/new-call%0Ax',
+        '/api/room-1%2F..%2Froom-2/x-call',
+        '/api/room-1/new-call/c1%2F..%2F..%2Fold-call%2Fc1/raw',
+        '/api/room-1/%E0%A4%A',
+        // Encoded twice: the routes do not agree on what that names, so it names nothing.
+        '/api/room-1/new%252Dcall',
+        '/api/room-1/new-call%252Fc1',
+        '/api/room-1/new-call/c1%2541/raw',
+        '/api/room-1/new-call%25',
+        // An empty part.
+        '/api/room-1//new-call',
+        `/api/room-1/${'c'.repeat(301)}`,
+      ]) {
+        const response = await raw(req(path, cookie), { room: 'room-1', call: 'new-call', file: PART });
+        assert.equal(response.status, 400, path);
+      }
+      assert.equal(storageRequests, before);
+      // Encoded once, a part is the name it spells.
+      assert.equal((await raw(req('/api/room-1/new%2Dcall/c1/raw', cookie), { room: 'room-1', call: 'new-call', file: PART })).status, 200);
+      // The full view is not read here: its routes check their own segments.
+      assert.equal((await listRooms(req('/api/room-1/new-call%2Fc1', await cookieFor(FULL)), {})).status, 200);
+    });
+  });
+
+  await check('the session route by its own spelling only; spelled otherwise it is a room name, and nobody\'s', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      const session = guarded(async () => Response.json({ user: { name: 'Cy' } }));
+      assert.equal((await session(req('/api/session', cookie), {})).status, 200);
+      // Next gives these to the room route: there `session` is no room of the owner's.
+      for (const path of ['/api/%73ession', '/api/sessio%6E', '/api/session/x']) {
+        assert.equal((await listCalls(req(path, cookie), { room: 'session' })).status, 404, path);
+      }
+    });
+  });
+
+  await check('a call, client or object whose name the redaction would change is not listed and not found', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      // The call is there, ended, in parts, begun after the room: the full view has it.
+      const all = ((await (await listCalls(req('/api/room-1', await cookieFor(FULL)), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id);
+      assert.ok(all.includes('10.20.30.40'));
+      const listed = ((await (await listCalls(req('/api/room-1', cookie), { room: 'room-1' })).json()) as { calls: Array<{ id: string }> }).calls.map((c) => c.id);
+      assert.deepEqual(listed.sort(), ['new-call', 'nostart-call', 'parts-call']);
+      const before = storageRequests;
+      assert.equal((await raw(req('/api/room-1/10.20.30.40/c1/raw', cookie), { room: 'room-1', call: '10.20.30.40', file: PART })).status, 404);
+      assert.equal((await raw(req('/api/room-1/new-call/81.166.12.34/raw', cookie), { room: 'room-1', call: 'new-call', file: PART })).status, 404);
+      assert.equal((await raw(req('/api/room-1/new-call/object/call-summary-10.0.0.5-ab12cd34.json', cookie), { room: 'room-1', call: 'new-call', file: PART })).status, 404);
+      assert.equal(storageRequests, before);
+
+      // A call's answer, as app/api/[roomId]/[callId]/route.ts gives it: the
+      // names the page asks for next are the ones that still lead somewhere,
+      // and what is only shown is masked.
+      const UUID = '16b4864a-249b-43ab-9ed7-a50cdb73a2c7';
+      const detail = guarded(async () => Response.json({
+        success: true,
+        clients: [{ clientId: UUID, lastModified: 1 }, { clientId: `${UUID}~1796068364000` }, { clientId: '81.166.12.34' }],
+        routerIds: [UUID, '10.0.0.5'],
+        sfuIds: ['meet-1c1cee5c', '10.0.0.5-ab12cd34'],
+        objectNames: ['call-summary-meet-1c1cee5c.json', 'call-summary-10.0.0.5-ab12cd34.json', `mediasoup-router-${UUID}.json`],
+        note: 'relayed by 81.166.12.34',
+      }));
+      const body = (await (await detail(req('/api/room-1/new-call', cookie), {})).json()) as Record<string, unknown>;
+      assert.deepEqual(body.clients, [{ clientId: UUID, lastModified: 1 }, { clientId: `${UUID}~1796068364000` }]);
+      assert.deepEqual(body.routerIds, [UUID]);
+      assert.deepEqual(body.objectNames, ['call-summary-meet-1c1cee5c.json', `mediasoup-router-${UUID}.json`]);
+      assert.deepEqual(body.sfuIds, ['meet-1c1cee5c', '10.0.x.x-ab12cd34']);
+      // A JSON answer is redacted like a client file is.
+      assert.equal(body.note, 'relayed by 81.166.x.x');
+      // The full view gets the answer as the route made it.
+      const whole = (await (await detail(req('/api/room-1/new-call', await cookieFor(FULL)), {})).json()) as { clients: unknown[]; note: string };
+      assert.equal(whole.clients.length, 3);
+      assert.equal(whole.note, 'relayed by 81.166.12.34');
     });
   });
 

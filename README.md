@@ -139,8 +139,10 @@ folder of the host it was given on, and nothing else:
   stored whole and its only start is the participant's own clock, which can
   be off by hours; such calls, and running calls, are not shown to room owners.
   The shared `unknown-room` folder and room names that look like addresses
-  are never a room owner's. See `src/edumeet/roomOwners.ts` and
-  `src/edumeet/redact.ts`;
+  are never a room owner's, and a call, participant or file whose id looks
+  like an address is left out: masked, its name would lead nowhere. The ids
+  eduMEET makes are UUIDs and never look like one. See
+  `src/edumeet/roomOwners.ts` and `src/edumeet/redact.ts`;
 - nobody else. That includes users without rooms, users without a tenant, and
   anybody on a host name of another tenant.
 
