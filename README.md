@@ -134,6 +134,15 @@ folder of the host it was given on, and nothing else:
 
 To see another site's calls, open the dashboard on that site.
 
+**The management server must be 4.2-20261111-stable or newer.** Which tenant a
+host name belongs to is the management server's answer, and the dashboard
+trusts it. Before that release a tenant admin could add any host name that no
+tenant had yet to their own tenant
+([GHSA-x96c-pff2-j6cj](https://github.com/edumeet/edumeet-management-server/security/advisories/GHSA-x96c-pff2-j6cj),
+fixed in edumeet-management-server `bc67842`), and would then see the calls
+filed under it. The dashboard does not check the server's version: do not point
+`MGMT_URL` at an older one.
+
 **How it works.** A user who is signed in to eduMEET on a site has the
 management server's token in that site's browser storage. The page
 `/auth/management` reads the token and sends it to the dashboard in an
