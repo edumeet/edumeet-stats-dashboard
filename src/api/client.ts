@@ -36,13 +36,19 @@ export function listingNote(what: 'rooms' | 'calls', hit: { truncated?: boolean;
   return null;
 }
 
-/** Who is signed in, or `null`: nobody, or the sign-in is switched off. */
-export async function fetchSessionUser(signal?: AbortSignal): Promise<{ name: string } | null> {
+/**
+ * Who is signed in, or `null`: nobody, or the sign-in is switched off.
+ * `endsAt` is when the session ends by this browser's clock (ms), counted from
+ * the seconds the server says are left, so a clock that is off does not matter.
+ */
+export async function fetchSessionUser(signal?: AbortSignal): Promise<{ name: string; endsAt?: number } | null> {
   try {
     const res = await apiFetch(`/api/session`, signal);
     if (!res.ok) return null;
-    const body = (await res.json()) as { user?: { name?: unknown } | null };
-    return typeof body.user?.name === 'string' ? { name: body.user.name } : null;
+    const body = (await res.json()) as { user?: { name?: unknown; expiresIn?: unknown } | null };
+    if (typeof body.user?.name !== 'string') return null;
+    const expiresIn = typeof body.user.expiresIn === 'number' ? body.user.expiresIn : undefined;
+    return { name: body.user.name, ...(expiresIn !== undefined && { endsAt: Date.now() + expiresIn * 1000 }) };
   } catch {
     return null;
   }

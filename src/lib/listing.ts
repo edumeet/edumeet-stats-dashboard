@@ -33,7 +33,11 @@ export interface ListedPage {
   next?: string;
 }
 
-/** One page of a listing. `prefix` and the keys returned are relative to `S3_PREFIX`. */
+/**
+ * One page of a listing. `prefix` is the whole key prefix, and answers are
+ * shared and kept by it: it must name the tenant's folder, or two tenants
+ * would get each other's lists. The keys returned start with it.
+ */
 export type PageLister = (request: {
   prefix: string;
   delimiter?: '/';

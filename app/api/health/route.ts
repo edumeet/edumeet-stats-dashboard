@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { callerOf, mayRead } from '@/lib/auth/guard';
+import { healthVerdict, probePrefix } from '@/edumeet/health';
 import {
   announceStorageConfig,
   s3Client,
@@ -39,12 +40,21 @@ export const dynamic = 'force-dynamic';
  * This is the one API route that answers a caller who is not signed in, because
  * the container's healthcheck is such a caller. It gets `ok` or `misconfigured`
  * and nothing else: the endpoint, the bucket and the wording of the problems
- * describe the installation and are for its operators. The deep check is for
- * them too, since it makes a storage call per request.
+ * describe the installation and are for its operators. The deep check is
+ * not run for it, since it makes a storage call per request.
+ *
+ * With the eduMEET sign-in, a signed-in caller is a tenant admin or a room
+ * owner, not an operator: the deep check runs for them, in the folder of
+ * their own site, and they get only `ok`, `misconfigured` or `unreachable`.
  *
  * A sign-in that is not configured is `misconfigured` as well: the dashboard
  * serves nothing in that state, and the healthcheck should say so.
  */
+const wantsDeep = (request: Request): boolean => {
+  const deep = new URL(request.url).searchParams.get('deep');
+  return Boolean(deep) && deep !== '0' && deep !== 'false';
+};
+
 export async function GET(request: Request) {
   announceStorageConfig();
   const config = storageConfig();
@@ -58,11 +68,17 @@ export async function GET(request: Request) {
     warnings.push('AUTH_DISABLED=true: the dashboard is open to everybody who can reach it.');
   }
 
-  if (!mayRead(caller)) {
-    return NextResponse.json(
-      { status: problems.length === 0 ? 'ok' : 'misconfigured' },
-      { status: problems.length === 0 ? 200 : 503, headers: { 'Cache-Control': 'no-store' } },
+  // With the eduMEET sign-in, the people signed in are tenant admins, not the
+  // installation's operators: the endpoint, the bucket and where the keys come
+  // from are not theirs to read. Whether storage answers is: the page warns
+  // them that an empty list is an outage, not an empty bucket. So the deep
+  // check runs for them, and they get its verdict, not its details.
+  if (!mayRead(caller) || caller.config.mode === 'management') {
+    // In the folder of the caller's own site, like everything else they read.
+    const status = await healthVerdict(problems, mayRead(caller), wantsDeep(request), () =>
+      s3Client().send(new ListObjectsV2Command({ Bucket: config.bucket, Prefix: probePrefix(config.prefix, caller.session), MaxKeys: 1 })),
     );
+    return NextResponse.json({ status }, { status: status === 'ok' ? 200 : 503, headers: { 'Cache-Control': 'no-store' } });
   }
 
   const storage = {
@@ -77,8 +93,7 @@ export async function GET(request: Request) {
     credentials: config.hasCredentials ? 'from environment' : 'from the SDK credential chain',
   };
 
-  const deep = new URL(request.url).searchParams.get('deep');
-  if (!deep || deep === '0' || deep === 'false') {
+  if (!wantsDeep(request)) {
     return NextResponse.json(
       {
         status: problems.length === 0 ? 'ok' : 'misconfigured',

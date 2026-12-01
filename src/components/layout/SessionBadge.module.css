@@ -40,6 +40,32 @@
   background: var(--hover-bg);
 }
 
+a.signOut {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.timer {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* Heard, not seen: the timer itself shows the same. */
+.announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.timerWarn {
+  color: var(--color-accent-2-300);
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .name {
     display: none;
