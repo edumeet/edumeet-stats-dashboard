@@ -282,7 +282,12 @@ console.log('\nthe session cookie');
 await check('a session survives the round trip', async () => {
   const s = settings();
   const token = await createSessionToken(s, { sub: 'u1', name: 'Ann' });
-  assert.deepEqual(await readSessionToken(SECRET, token), { sub: 'u1', name: 'Ann' });
+  const read = await readSessionToken(SECRET, token);
+  const { expiresAt, ...rest } = read ?? {};
+  assert.deepEqual(rest, { sub: 'u1', name: 'Ann' });
+  // When it ends, for the countdown next to the name: AUTH_SESSION_TTL from now.
+  const expected = Math.floor(Date.now() / 1000) + s.sessionTtl;
+  assert.ok(typeof expiresAt === 'number' && Math.abs(expiresAt - expected) <= 2, String(expiresAt));
 });
 
 await check('a changed, foreign or missing token is no session', async () => {
@@ -316,7 +321,7 @@ await check('an expired session is no session', async () => {
   const make = (exp: number) => new SignJWT({ name: 'Ann' }).setProtectedHeader({ alg: 'HS256' }).setSubject('u1')
     .setIssuer('edumeet-stats-dashboard').setAudience('session').setExpirationTime(exp).sign(key);
   const now = Math.floor(Date.now() / 1000);
-  assert.deepEqual(await readSessionToken(SECRET, await make(now + 60)), { sub: 'u1', name: 'Ann' });
+  assert.deepEqual(await readSessionToken(SECRET, await make(now + 60)), { sub: 'u1', name: 'Ann', expiresAt: now + 60 });
   assert.equal(await readSessionToken(SECRET, await make(now - 60)), null);
 });
 
