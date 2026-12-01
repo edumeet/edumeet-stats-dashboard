@@ -3,6 +3,8 @@ import { publicHref, readAuthConfig } from '@/lib/auth/config';
 import { gate } from '@/lib/auth/gate';
 import { cookieNames, readSessionToken } from '@/lib/auth/session';
 import { managementSessionOf } from '@/edumeet/management';
+import { BASE_PATH } from '@/lib/basePath';
+import { buildCsp, cspHeaderName, cspMode, hasOwnPolicy, newNonce } from '@/edumeet/csp';
 
 /**
  * Nothing is served without a session.
@@ -60,8 +62,18 @@ export async function middleware(request: NextRequest) {
   }
 
   switch (gate(pathname, auth.mode, signedIn)) {
-    case 'allow':
-      return NextResponse.next();
+    case 'allow': {
+      // edumeet: a Content-Security-Policy with this request's nonce (src/edumeet/csp.ts).
+      // Next reads the nonce from the request's header and puts it on its scripts.
+      const mode = cspMode();
+      if (mode === 'off' || hasOwnPolicy(pathname)) return NextResponse.next();
+      const policy = buildCsp(newNonce(), BASE_PATH);
+      const headers = new Headers(request.headers);
+      headers.set(cspHeaderName(mode), policy);
+      const response = NextResponse.next({ request: { headers } });
+      response.headers.set(cspHeaderName(mode), policy);
+      return response;
+    }
 
     case 'unauthenticated':
       return NextResponse.json(
