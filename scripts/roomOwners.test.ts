@@ -489,9 +489,14 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const folders = delimiter
     ? [...new Set(below.map((k) => k.slice(prefix.length)).filter((k) => k.includes('/')).map((k) => `${prefix}${k.split('/')[0]}/`))]
     : [];
-  const contents = delimiter ? below.filter((k) => !k.slice(prefix.length).includes('/')) : below;
+  const all = delimiter ? below.filter((k) => !k.slice(prefix.length).includes('/')) : below;
+  // In pages, as storage answers: 1000 keys, or one key for the folders named `paged-…`.
+  const size = prefix.includes('/paged-') ? 1 : 1000;
+  const from = Number(url.searchParams.get('continuation-token') ?? 0);
+  const contents = all.slice(from, from + size);
+  const more = from + size < all.length;
   res.writeHead(200, { 'Content-Type': 'application/xml' });
-  res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name><Prefix>${prefix}</Prefix><KeyCount>${contents.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents
+  res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name><Prefix>${prefix}</Prefix><KeyCount>${contents.length}</KeyCount><MaxKeys>${size}</MaxKeys><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${from + size}</NextContinuationToken>` : ''}${contents
     .map((k) => `<Contents><Key>${k}</Key><LastModified>${OBJECTS[k].at}</LastModified><Size>1</Size></Contents>`)
     .join('')}${folders.map((p) => `<CommonPrefixes><Prefix>${p}</Prefix></CommonPrefixes>`).join('')}</ListBucketResult>`);
 });
@@ -578,6 +583,53 @@ try {
       for (const call of ['noparts-call', 'badstart-call']) {
         assert.equal((await raw(req(`/api/room-1/${call}/c1/raw`, cookie), { room: 'room-1', call })).status, 404, call);
       }
+    });
+  });
+
+  await check('a call with a part but no summary is not found: it has not ended', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      // All else a call needs: a part that names its start, begun after the room.
+      OBJECTS[`a.test/room-1/nosummary-call/${PART}`] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+      assert.equal((await raw(req('/api/room-1/nosummary-call/c1/raw', cookie), { room: 'room-1', call: 'nosummary-call', file: PART })).status, 404);
+    });
+  });
+
+  await check('twenty summaries of one call are read; with one more, the call is not found', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      for (const [call, count] of [['twenty-call', 20], ['twentyone-call', 21]] as const) {
+        OBJECTS[`a.test/room-1/${call}/${PART}`] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+        for (let i = 0; i < count; i++) {
+          OBJECTS[`a.test/room-1/${call}/call-summary-s${String(i).padStart(2, '0')}.json`] = { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' };
+        }
+      }
+      assert.equal((await raw(req('/api/room-1/twenty-call/c1/raw', cookie), { room: 'room-1', call: 'twenty-call', file: PART })).status, 200);
+      assert.equal((await raw(req('/api/room-1/twentyone-call/c1/raw', cookie), { room: 'room-1', call: 'twentyone-call', file: PART })).status, 404);
+    });
+  });
+
+  await check('a call folder listed in pages is read to its end: twenty pages are, with one more the call is not found', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      // One key a page: the part first, the summary on the second page, then router files.
+      for (const [call, count] of [['paged-20-call', 20], ['paged-21-call', 21]] as const) {
+        OBJECTS[`a.test/room-1/${call}/${PART}`] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+        OBJECTS[`a.test/room-1/${call}/call-summary-s1.json`] = { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' };
+        for (let i = 2; i < count; i++) {
+          OBJECTS[`a.test/room-1/${call}/mediasoup-router-r${String(i).padStart(2, '0')}.json`] = { body: '{}', at: '2026-11-30T11:00:00Z' };
+        }
+      }
+      const before = storageRequests;
+      assert.equal((await raw(req('/api/room-1/paged-20-call/c1/raw', cookie), { room: 'room-1', call: 'paged-20-call', file: PART })).status, 200);
+      // Twenty pages, the summary, the file.
+      assert.equal(storageRequests - before, 22);
+      assert.equal((await raw(req('/api/room-1/paged-21-call/c1/raw', cookie), { room: 'room-1', call: 'paged-21-call', file: PART })).status, 404);
+      // A part from before the room, on a later page, is found there.
+      OBJECTS[`a.test/room-1/paged-old-call/${PART}`] = { body: `${JSON.stringify(SAMPLE)}\n`, at: '2026-11-30T11:00:00Z' };
+      OBJECTS[`a.test/room-1/paged-old-call/c2~${Date.parse('2026-11-30T09:55:00Z')}.jsonl`] = { body: '{}\n', at: '2026-11-30T11:00:00Z' };
+      OBJECTS['a.test/room-1/paged-old-call/call-summary-s1.json'] = { body: summary(Date.parse('2026-11-30T10:30:00Z'), ['c1']), at: '2026-11-30T11:00:00Z' };
+      assert.equal((await raw(req('/api/room-1/paged-old-call/c1/raw', cookie), { room: 'room-1', call: 'paged-old-call', file: PART })).status, 404);
     });
   });
 
