@@ -286,7 +286,7 @@ await check('a tenant admin on their site: a session for that host, never longer
   const result = await exchangeToken(s, token, requestHost('a.test')!, NOW, fetcher);
   assert.equal(result.status, 'ok');
   assert.ok(result.status === 'ok');
-  assert.deepEqual(result.session, { sub: 'management:2', name: 'Ann', host: 'a.test' });
+  assert.deepEqual(result.session, { sub: 'management:2', name: 'Ann', host: 'a.test', tier: 'full' });
   assert.equal(result.expiresAt, NOW / 1000 + 300);
   // Asked with the user's own token, at the configured path.
   assert.deepEqual(asked.map((a) => a.url), ['http://mgmt:3030/mgmt/users/2', 'http://mgmt:3030/mgmt/tenantFQDNs?fqdn=a.test']);
@@ -349,7 +349,7 @@ console.log('\nthe session');
 
 const cookieFor = async (host: string, expiresAt = NOW / 1000 + 600) => {
   const site = requestHost(host)!;
-  const value = await createManagementSessionToken(SECRET, { sub: 'management:2', name: 'Ann', host: site.hostname }, Math.floor(expiresAt));
+  const value = await createManagementSessionToken(SECRET, { sub: 'management:2', name: 'Ann', host: site.hostname, tier: 'full' }, Math.floor(expiresAt));
   return `${managementCookieName(site)}=${value}`;
 };
 
@@ -378,7 +378,7 @@ await check('an OIDC session cookie is not a management session, nor the other w
   assert.equal(await readManagementSessionToken(SECRET, oidcToken), null);
   const site = requestHost('a.test')!;
   assert.equal(await managementSessionOf(settings(), new Headers({ host: 'a.test', cookie: `${managementCookieName(site)}=${oidcToken}` })), null);
-  const mgmtToken = await createManagementSessionToken(SECRET, { sub: 'm', name: 'm', host: 'a.test' }, Math.floor(Date.now() / 1000) + 60);
+  const mgmtToken = await createManagementSessionToken(SECRET, { sub: 'm', name: 'm', host: 'a.test', tier: 'full' }, Math.floor(Date.now() / 1000) + 60);
   assert.equal(await readSessionToken(SECRET, mgmtToken), null);
 });
 

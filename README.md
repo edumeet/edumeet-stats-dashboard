@@ -129,7 +129,21 @@ folder of the host it was given on, and nothing else:
 
 - a super admin, on any host name;
 - a tenant admin or tenant owner, on a host name of their own tenant;
-- nobody else. That includes ordinary users, users without a tenant, and
+- the owner of a room, on a host name of their own tenant: the calls of their
+  rooms since each room was created, with display names but with network
+  addresses masked (`192.168.x.x`, `2001:db8::x`) and device names removed. Calls from before
+  a room was created were somebody else's, under a name that was free then.
+  A call is shown only once it has ended (a call summary is written) and
+  every client file names its start by the media node's clock, as parts do
+  (`--samplesPartMinutes` on the media node). Without parts, a client file is
+  stored whole and its only start is the participant's own clock, which can
+  be off by hours; such calls, and running calls, are not shown to room owners.
+  The shared `unknown-room` folder and room names that look like addresses
+  are never a room owner's, and a call, participant or file whose id looks
+  like an address is left out: masked, its name would lead nowhere. The ids
+  eduMEET makes are UUIDs and never look like one. See
+  `src/edumeet/roomOwners.ts` and `src/edumeet/redact.ts`;
+- nobody else. That includes users without rooms, users without a tenant, and
   anybody on a host name of another tenant.
 
 To see another site's calls, open the dashboard on that site.

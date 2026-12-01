@@ -2,7 +2,7 @@ import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } f
 import { createFolderLister, type ListedPage } from './listing.ts';
 import { BASE_PATH } from './basePath.ts';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { withRequestFolder } from '../edumeet/scope.ts';
+import { assertKeyInScope, filterListing, withRequestFolder } from '../edumeet/scope.ts';
 
 /**
  * Object storage, configured entirely from the environment.
@@ -71,6 +71,8 @@ export function basePrefix(): string {
 
 /** `room/call/client.jsonl` -> `tenant/room/call/client.jsonl`. */
 export function toStorageKey(key: string): string {
+  // edumeet: a room owner's request makes keys inside their rooms only (src/edumeet/scope.ts).
+  assertKeyInScope(key);
   return `${storagePrefix()}${key}`;
 }
 
@@ -300,8 +302,10 @@ const folderLister = createFolderLister(listPage);
  * is relative to `S3_PREFIX` and the request's folder, the folder names that
  * come back are plain names.
  */
-export function listFolders(prefix: string, signal?: AbortSignal) {
-  return folderLister.folders(toStorageKey(prefix), signal);
+export async function listFolders(prefix: string, signal?: AbortSignal) {
+  const listing = await folderLister.folders(toStorageKey(prefix), signal);
+  // edumeet: a room owner sees their rooms, and their calls since each room was created.
+  return { ...listing, entries: filterListing(prefix, listing.entries) };
 }
 
 /**

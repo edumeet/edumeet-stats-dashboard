@@ -37,7 +37,7 @@ export async function middleware(request: NextRequest) {
       console.error('[auth] sign-in is not configured, every request is refused: %s', auth.problems.join('; '));
     } else if (auth.mode === 'management') {
       console.info(
-        '[auth] sign-in with eduMEET accounts at %s: super admins, and tenant admins and owners on their own host names',
+        '[auth] sign-in with eduMEET accounts at %s: super admins; tenant admins and owners on their own host names; room owners for their rooms, redacted',
         auth.managementUrl.origin,
       );
     } else {

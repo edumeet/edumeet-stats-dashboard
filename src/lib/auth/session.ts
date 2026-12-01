@@ -89,14 +89,35 @@ export async function readSessionToken(secret: string, token: string | undefined
  */
 const MANAGEMENT_AUDIENCE = 'management-session';
 
+/** A room whose calls a room owner may read: those since the room was created. */
+export interface OwnedRoom {
+  /** The room's name, which is its folder below the host name. */
+  name: string;
+  /** When the room was created, ms since 1970. Calls from before are someone else's. */
+  since: number;
+}
+
 export interface ManagementSession extends Session {
   /** The host name (lower case, no port) the session was given on, and the storage folder it reads. */
   host: string;
+  /**
+   * `full`: everything of the host (super admins, tenant admins and owners).
+   * `rooms`: the calls of `rooms` since each was created, with addresses
+   * masked and device names removed (room owners). No other value is a session.
+   */
+  tier: 'full' | 'rooms';
+  rooms?: OwnedRoom[];
 }
 
 /** `expiresAt` in seconds since 1970; never later than the eduMEET token it came from. */
 export function createManagementSessionToken(secret: string, session: ManagementSession, expiresAt: number): Promise<string> {
-  return new SignJWT({ sub: session.sub, name: session.name, host: session.host })
+  return new SignJWT({
+    sub: session.sub,
+    name: session.name,
+    host: session.host,
+    tier: session.tier,
+    ...(session.tier === 'rooms' && { rooms: (session.rooms ?? []).map((r) => [r.name, r.since]) }),
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(ISSUER)
     .setAudience(MANAGEMENT_AUDIENCE)
@@ -105,16 +126,34 @@ export function createManagementSessionToken(secret: string, session: Management
     .sign(key(secret));
 }
 
+/** `[[name, since], …]` as the token carries it, or `null` when any entry is not one. */
+function roomsOf(value: unknown): OwnedRoom[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const rooms: OwnedRoom[] = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !entry[0] || typeof entry[1] !== 'number') return null;
+    rooms.push({ name: entry[0], since: entry[1] });
+  }
+  return rooms;
+}
+
 export async function readManagementSessionToken(secret: string, token: string | undefined): Promise<ManagementSession | null> {
   const payload = await verify(secret, MANAGEMENT_AUDIENCE, token);
   if (!payload || typeof payload.sub !== 'string' || !payload.sub) return null;
   if (typeof payload.host !== 'string' || !payload.host) return null;
-  return {
+  const common = {
     sub: payload.sub,
     name: typeof payload.name === 'string' ? payload.name : payload.sub,
     host: payload.host,
     ...(typeof payload.exp === 'number' && { expiresAt: payload.exp }),
   };
+  // The tier is never guessed: a session that does not say is no session.
+  if (payload.tier === 'full') return { ...common, tier: 'full' };
+  if (payload.tier === 'rooms') {
+    const rooms = roomsOf(payload.rooms);
+    return rooms ? { ...common, tier: 'rooms', rooms } : null;
+  }
+  return null;
 }
 
 export function createLoginToken(settings: AuthSettings, attempt: LoginAttempt): Promise<string> {
