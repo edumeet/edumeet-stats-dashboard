@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { publicHref, readAuthConfig } from '@/lib/auth/config';
 import { gate } from '@/lib/auth/gate';
 import { cookieNames, readSessionToken } from '@/lib/auth/session';
+import { managementSessionOf } from '@/edumeet/management';
 import { BASE_PATH } from '@/lib/basePath';
 import { buildCsp, cspHeaderName, cspMode, hasOwnPolicy, newNonce } from '@/edumeet/csp';
 
@@ -36,6 +37,11 @@ export async function middleware(request: NextRequest) {
       console.warn('[auth] AUTH_DISABLED=true: the dashboard is open to everybody who can reach it.');
     } else if (auth.mode === 'misconfigured') {
       console.error('[auth] sign-in is not configured, every request is refused: %s', auth.problems.join('; '));
+    } else if (auth.mode === 'management') {
+      console.info(
+        '[auth] sign-in with eduMEET accounts at %s: super admins, and tenant admins and owners on their own host names',
+        auth.managementUrl.origin,
+      );
     } else {
       console.info(
         '[auth] sign-in with %s, client %s, allowed: %s in %s',
@@ -51,6 +57,8 @@ export async function middleware(request: NextRequest) {
   if (auth.mode === 'oidc') {
     const token = request.cookies.get(cookieNames(auth).session)?.value;
     signedIn = (await readSessionToken(auth.secret, token)) !== null;
+  } else if (auth.mode === 'management') {
+    signedIn = (await managementSessionOf(auth, request.headers)) !== null;
   }
 
   switch (gate(pathname, auth.mode, signedIn)) {
@@ -74,6 +82,16 @@ export async function middleware(request: NextRequest) {
       );
 
     case 'login': {
+      if (auth.mode === 'management') {
+        // On whichever host name the user is on. Next takes only absolute
+        // addresses here, and writes one on the request's own origin back as
+        // a relative Location, so the browser is not sent to a host the
+        // request named.
+        const target = request.nextUrl.clone();
+        target.pathname = '/auth/management';
+        target.search = `?auto=1&returnTo=${encodeURIComponent(`${pathname}${search}`)}`;
+        return NextResponse.redirect(target, { status: 307, headers: { 'Cache-Control': 'no-store' } });
+      }
       if (auth.mode !== 'oidc') break;
       // Built from the configured address, not from the request: behind a
       // proxy the request names an internal host.

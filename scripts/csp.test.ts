@@ -97,6 +97,9 @@ check('with OIDC, "Sign out" may end at the provider; with eduMEET accounts, her
 check('only the sign-in handlers keep their own policy: a room called auth does not', () => {
   assert.equal(hasOwnPolicy('/auth/login'), true);
   assert.equal(hasOwnPolicy('/auth/csp-report'), true);
+  // The eduMEET sign-in page sets its own, stricter policy: a second one would block its script.
+  assert.equal(hasOwnPolicy('/auth/management'), true);
+  assert.equal(isOpenPath('/auth/management'), true);
   for (const path of ['/auth', '/auth/call-1', '/auth/call-1/client-1', '/authors', '/']) {
     assert.equal(hasOwnPolicy(path), false, path);
     assert.equal(isOpenPath(path), false, path);

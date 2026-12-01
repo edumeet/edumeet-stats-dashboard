@@ -2,6 +2,7 @@ import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } f
 import { createFolderLister, type ListedPage } from './listing.ts';
 import { BASE_PATH } from './basePath.ts';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { withRequestFolder } from '../edumeet/scope.ts';
 
 /**
  * Object storage, configured entirely from the environment.
@@ -58,6 +59,12 @@ function presignTtl(): number {
  * would cost a deployment for no benefit.
  */
 export function storagePrefix(): string {
+  // edumeet: with its sign-in, each request reads one folder below S3_PREFIX (src/edumeet/scope.ts).
+  return withRequestFolder(basePrefix());
+}
+
+/** `S3_PREFIX` alone, normalized: the root every request's keys start from. */
+export function basePrefix(): string {
   const cleaned = (process.env.S3_PREFIX ?? '').trim().replace(/^\/+|\/+$/g, '');
   return cleaned === '' ? '' : `${cleaned}/`;
 }
@@ -100,7 +107,7 @@ export interface StorageConfig {
 export function storageConfig(): StorageConfig {
   return {
     endpoint: process.env.S3_ENDPOINT || undefined,
-    prefix: storagePrefix(),
+    prefix: basePrefix(),
     publicEndpoint: process.env.S3_PUBLIC_ENDPOINT || undefined,
     // Opt-in, and deliberately not inferred from a missing S3_PUBLIC_ENDPOINT:
     // the common case for an unset public endpoint is that the server and the
@@ -255,8 +262,10 @@ export interface ObjectEntry {
  * One page of a listing, for the room and call lists (see `listing.ts`, which
  * decides how many pages a request may cost).
  *
- * Takes and returns keys *relative to `S3_PREFIX`*, so a caller listing `''`
- * gets the rooms of its own tenant rather than a single folder named after it.
+ * Takes and returns *whole* storage keys, with `S3_PREFIX` and the request's
+ * folder in them. The lister shares and keeps answers by the prefix it is
+ * given, so that prefix has to say whose folder it is: with a relative one,
+ * two tenants asking for their room lists (`''`) would get the same answer.
  */
 async function listPage(request: {
   prefix: string;
@@ -266,7 +275,7 @@ async function listPage(request: {
 }): Promise<ListedPage> {
   const cmd = new ListObjectsV2Command({
     Bucket: bucketName(),
-    Prefix: toStorageKey(request.prefix),
+    Prefix: request.prefix,
     Delimiter: request.delimiter,
     ContinuationToken: request.token,
   });
@@ -274,13 +283,11 @@ async function listPage(request: {
   return {
     objects: (res.Contents ?? [])
       .filter((o) => o.Key)
-      .map((o) => ({ key: fromStorageKey(o.Key!), lastModified: o.LastModified }))
-      // The prefix itself can exist as a zero-byte folder marker, which
-      // relativizes to nothing and is not an object anybody asked for.
-      .filter((o) => o.key !== ''),
-    folders: (res.CommonPrefixes ?? [])
-      .filter((p) => p.Prefix)
-      .map((p) => fromStorageKey(p.Prefix!)),
+      .map((o) => ({ key: o.Key!, lastModified: o.LastModified }))
+      // The prefix itself can exist as a zero-byte folder marker, which is not
+      // an object anybody asked for.
+      .filter((o) => o.key !== request.prefix),
+    folders: (res.CommonPrefixes ?? []).filter((p) => p.Prefix).map((p) => p.Prefix!),
     next: res.IsTruncated ? res.NextContinuationToken : undefined,
   };
 }
@@ -289,9 +296,13 @@ const folderLister = createFolderLister(listPage);
 
 /**
  * The folders directly below a prefix, newest first: rooms for `''`, calls for
- * `<room>/`. Bounded and shared between callers; see `listing.ts`.
+ * `<room>/`. Bounded and shared between callers; see `listing.ts`. The prefix
+ * is relative to `S3_PREFIX` and the request's folder, the folder names that
+ * come back are plain names.
  */
-export const listFolders = folderLister.folders;
+export function listFolders(prefix: string, signal?: AbortSignal) {
+  return folderLister.folders(toStorageKey(prefix), signal);
+}
 
 /**
  * List the immediate object keys + metadata under a prefix (single level, with delimiter).
@@ -380,6 +391,8 @@ export interface ObjectStream {
   body: ReadableStream<Uint8Array>;
   contentType?: string;
   contentLength?: number;
+  /** `gzip` for a client file the media node stored compressed (edumeet: `?compress=gzip`); the body is as stored. */
+  contentEncoding?: string;
   lastModified?: Date;
   etag?: string;
 }
@@ -408,6 +421,7 @@ export async function getObjectStream(key: string, abortSignal?: AbortSignal): P
     body: res.Body.transformToWebStream(),
     contentType: res.ContentType,
     contentLength: res.ContentLength,
+    contentEncoding: res.ContentEncoding,
     lastModified: res.LastModified,
     etag: res.ETag,
   };

@@ -55,14 +55,23 @@ export const GET = guarded(async (
 
   try {
     const object = await getObjectStream(key, request.signal);
+    // edumeet: a client file the media node stored compressed (`?compress=gzip`)
+    // is decompressed here. A presigned URL needs nothing: the browser undoes
+    // the Content-Encoding storage sends. A route handler cannot pass that
+    // header on, Next removes Content-Encoding (and Content-Length) from its
+    // responses, so the browser would get compressed bytes it takes for text.
+    const gzipped = object.contentEncoding?.toLowerCase() === 'gzip';
+    const body = gzipped
+      ? (object.body as ReadableStream<BufferSource>).pipeThrough(new DecompressionStream('gzip'))
+      : object.body;
 
-    return new Response(object.body, {
+    return new Response(body, {
       headers: {
         // The app's own JSONL, whatever storage happens to have recorded as the
         // type: MinIO and S3 will both hand back application/octet-stream for an
         // object uploaded without one.
         'content-type': 'application/x-ndjson; charset=utf-8',
-        ...(object.contentLength !== undefined && { 'content-length': String(object.contentLength) }),
+        ...(object.contentLength !== undefined && !gzipped && { 'content-length': String(object.contentLength) }),
         ...(object.etag && { etag: object.etag }),
         ...(object.lastModified && { 'last-modified': object.lastModified.toUTCString() }),
         // Never shown as a page of its own, and never guessed to be something

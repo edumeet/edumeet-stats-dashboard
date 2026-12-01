@@ -27,6 +27,8 @@ export const AUTH_HANDLERS: readonly string[] = [
   '/auth/login',
   '/auth/callback',
   '/auth/logout',
+  // The eduMEET sign-in page and its token exchange (AUTH_MODE=management).
+  '/auth/management',
   // Where browsers report what the Content-Security-Policy blocked or would
   // have blocked. It takes reports and gives nothing back. Under /auth/, as
   // every first path segment elsewhere is a room's address.

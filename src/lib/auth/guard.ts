@@ -1,5 +1,7 @@
 import { readAuthConfig, type AuthConfig } from './config.ts';
-import { cookieNames, readCookie, readSessionToken, type Session } from './session.ts';
+import { cookieNames, readCookie, readSessionToken, type ManagementSession, type Session } from './session.ts';
+import { managementSessionOf } from '../../edumeet/management.ts';
+import { runInFolder } from '../../edumeet/scope.ts';
 
 /**
  * The second check, inside each API route.
@@ -15,12 +17,16 @@ import { cookieNames, readCookie, readSessionToken, type Session } from './sessi
 
 export interface Caller {
   config: AuthConfig;
-  /** `null` when nobody is signed in, and when the sign-in is switched off. */
-  session: Session | null;
+  /**
+   * `null` when nobody is signed in, and when the sign-in is switched off.
+   * With the eduMEET sign-in, a session for the host of this request only.
+   */
+  session: Session | ManagementSession | null;
 }
 
 export async function callerOf(request: Request): Promise<Caller> {
   const config = readAuthConfig();
+  if (config.mode === 'management') return { config, session: await managementSessionOf(config, request.headers) };
   if (config.mode !== 'oidc') return { config, session: null };
   const token = readCookie(request.headers.get('cookie'), cookieNames(config).session);
   return { config, session: await readSessionToken(config.secret, token) };
@@ -28,7 +34,7 @@ export async function callerOf(request: Request): Promise<Caller> {
 
 /** May this caller read what the dashboard has? */
 export const mayRead = ({ config, session }: Caller): boolean =>
-  config.mode === 'disabled' || (config.mode === 'oidc' && session !== null);
+  config.mode === 'disabled' || ((config.mode === 'oidc' || config.mode === 'management') && session !== null);
 
 const json = (status: number, error: string): Response =>
   new Response(JSON.stringify({ success: false, error }), {
@@ -45,7 +51,12 @@ export function guarded<Context>(
     if (caller.config.mode === 'misconfigured') return json(503, 'Sign-in is not configured.');
     if (!mayRead(caller)) return json(401, 'Sign in first.');
 
-    const response = await handler(request, context);
+    // With the eduMEET sign-in the handler reads the folder of the session's
+    // site and nothing else; storage refuses keys made outside this.
+    const response =
+      caller.config.mode === 'management' && caller.session && 'host' in caller.session
+        ? await runInFolder(caller.session.host, () => handler(request, context))
+        : await handler(request, context);
     // What a signed-in user reads must not be kept by a shared cache and
     // handed to the next person.
     if (!response.headers.has('Cache-Control')) response.headers.set('Cache-Control', 'private, no-store');
