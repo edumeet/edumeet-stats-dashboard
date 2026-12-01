@@ -36,6 +36,12 @@ export interface RecentCall {
    * failed to upload is not sent again.
    */
   status: CallStatus;
+  /**
+   * A summary of the call could not be read (one per media node the call ran
+   * on): the figures are of the others only and may be too low, or with none
+   * readable there are no figures at all. Read again on the next request.
+   */
+  incomplete?: true;
   startedAt?: number;
   durationInMs?: number;
   participants?: number;
@@ -83,7 +89,8 @@ export async function selectRecentCalls(
   let callsPartial = false;
   for (const room of rooms) {
     const oldestKept = candidates.at(-1)?.lastModified ?? 0;
-    if (roomTimesComplete && candidates.length >= limit && (room.lastModified ?? 0) <= oldestKept) {
+    // A room without a time may hold anything: it never ends the walk.
+    if (roomTimesComplete && candidates.length >= limit && room.lastModified !== undefined && room.lastModified <= oldestKept) {
       return { candidates, partial: callsPartial };
     }
     if (read >= maxRooms) return { candidates, partial: true };
@@ -100,12 +107,15 @@ export async function selectRecentCalls(
   return { candidates, partial: callsPartial };
 }
 
-/** The part of a merged summary a row shows. No names. */
-export function rowOf(candidate: Candidate, summary: CallSummary | null, now: number): RecentCall {
-  const row: RecentCall = { ...candidate, status: 'ended' };
+/**
+ * The part of a merged summary a row shows. No names. `complete` is false when
+ * a summary of the call could not be read: the row says so.
+ */
+export function rowOf(candidate: Candidate, summary: CallSummary | null, now: number, complete = true): RecentCall {
+  const row: RecentCall = { ...candidate, status: 'ended', ...(!complete && { incomplete: true as const }) };
   if (!summary) {
     const recent = candidate.lastModified !== undefined && now - candidate.lastModified < IN_PROGRESS_MS;
-    return { ...candidate, status: recent ? 'in-progress' : 'no-summary' };
+    return { ...candidate, status: recent ? 'in-progress' : 'no-summary', ...(!complete && { incomplete: true as const }) };
   }
   row.startedAt = summary.startedAt;
   row.durationInMs =
@@ -154,9 +164,10 @@ async function readCallSummary(roomId: string, callId: string): Promise<{ summar
 const MAX_CACHED = 1000;
 const cache = new Map<string, CallSummary | null>();
 
-export async function cachedSummary(candidate: Candidate): Promise<CallSummary | null> {
+export async function cachedSummary(candidate: Candidate): Promise<{ summary: CallSummary | null; complete: boolean }> {
   const key = `${toStorageKey(`${candidate.roomId}/${candidate.callId}/`)}@${candidate.lastModified ?? ''}`;
-  if (candidate.lastModified !== undefined && cache.has(key)) return cache.get(key) ?? null;
+  // Only complete summaries are kept.
+  if (candidate.lastModified !== undefined && cache.has(key)) return { summary: cache.get(key) ?? null, complete: true };
   const { summary, complete } = await readCallSummary(candidate.roomId, candidate.callId);
   // A call without a summary yet, or with a part that failed, is asked again
   // next time, not remembered as it is now. So is a call listed without a
@@ -165,7 +176,7 @@ export async function cachedSummary(candidate: Candidate): Promise<CallSummary |
     cache.set(key, summary);
     if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value as string);
   }
-  return summary;
+  return { summary, complete };
 }
 
 export async function recentCalls(
@@ -186,7 +197,8 @@ export async function recentCalls(
   const worker = async () => {
     while (next < candidates.length && !signal?.aborted) {
       const at = next++;
-      calls[at] = rowOf(candidates[at], await cachedSummary(candidates[at]), now);
+      const { summary, complete } = await cachedSummary(candidates[at]);
+      calls[at] = rowOf(candidates[at], summary, now, complete);
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));

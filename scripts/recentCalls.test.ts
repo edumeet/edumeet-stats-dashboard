@@ -77,6 +77,20 @@ await check('when the room times are incomplete, the walk does not stop early', 
   assert.deepEqual(candidates.map((c) => c.callId), ['c-call', 'a-call']);
 });
 
+await check('a room without a time never ends the walk, even when the other rooms\' times are all known', async () => {
+  const read: string[] = [];
+  const listCalls = async (room: string) => {
+    read.push(room);
+    return [{ id: `${room}-call`, lastModified: { a: 90, b: 80, c: 95 }[room] }];
+  };
+  // Two calls are wanted and a and b give them; c has no time and holds the newest call.
+  const untimed = [...rooms(['a', 90], ['b', 80]), { id: 'c' }];
+  const { candidates, partial } = await selectRecentCalls(untimed, listCalls, 2, 10);
+  assert.deepEqual(read, ['a', 'b', 'c']);
+  assert.deepEqual(candidates.map((c) => c.callId), ['c-call', 'a-call']);
+  assert.equal(partial, false);
+});
+
 await check('a room\'s call listing cut short, or without all its times, makes the answer partial', async () => {
   for (const flags of [{ truncated: true, activityPartial: false }, { truncated: false, activityPartial: true }]) {
     const { partial } = await selectRecentCalls(rooms(['a', 90]), async () => ({ entries: [{ id: 'a1', lastModified: 90 }], ...flags }), 5, 10);
@@ -124,6 +138,17 @@ await check('without a summary: in progress while the folder is fresh, else no s
   assert.deepEqual(rowOf({ roomId: 'r', callId: 'c', lastModified: now - 60_000 }, null, now), { roomId: 'r', callId: 'c', lastModified: now - 60_000, status: 'in-progress' });
   assert.equal(rowOf({ roomId: 'r', callId: 'c', lastModified: now - 60 * 60_000 }, null, now).status, 'no-summary');
   assert.equal(rowOf({ roomId: 'r', callId: 'c' }, null, now).status, 'no-summary');
+});
+
+await check('a row says when a summary of its call could not be read, with figures or without', () => {
+  const partly = rowOf({ roomId: 'r', callId: 'c', lastModified: 5 }, summary(), 10, false);
+  assert.equal(partly.status, 'ended');
+  assert.equal(partly.incomplete, true);
+  const none = rowOf({ roomId: 'r', callId: 'c' }, null, 10, false);
+  assert.deepEqual(none, { roomId: 'r', callId: 'c', status: 'no-summary', incomplete: true });
+  // A call whose summaries were all read, or that has none: nothing is marked.
+  assert.equal('incomplete' in rowOf({ roomId: 'r', callId: 'c', lastModified: 5 }, summary(), 10), false);
+  assert.equal('incomplete' in rowOf({ roomId: 'r', callId: 'c' }, null, 10), false);
 });
 
 console.log('\nagainst storage');
@@ -182,28 +207,34 @@ try {
     const a = await withEnv(storage('a.test'), () => cachedSummary(candidate));
     const b = await withEnv(storage('b.test'), () => cachedSummary(candidate));
     const aAgain = await withEnv(storage('a.test'), () => cachedSummary(candidate));
-    assert.equal(a?.scores?.median, 4.2);
-    assert.equal(b?.scores?.median, 1.1);
-    assert.equal(aAgain?.scores?.median, 4.2);
+    assert.equal(a.summary?.scores?.median, 4.2);
+    assert.equal(b.summary?.scores?.median, 1.1);
+    assert.equal(aAgain.summary?.scores?.median, 4.2);
+    assert.equal(aAgain.complete, true);
   });
 
   await check('a summary with a part that could not be read is not kept: the next read tries again', async () => {
     const candidate = { roomId: 'room-3', callId: 'call-3', lastModified: 7 };
     const first = await withEnv(storage('c.test'), () => cachedSummary(candidate));
-    assert.equal(first?.scores?.median, 3.3);
+    assert.equal(first.summary?.scores?.median, 3.3);
+    // And it is said: the row built from it is marked.
+    assert.equal(first.complete, false);
+    assert.equal(rowOf(candidate, first.summary, 0, first.complete).incomplete, true);
     OBJECTS['c.test/room-3/call-3/call-summary-sfu2.json'] = raw(3.3, ['c3']);
     const second = await withEnv(storage('c.test'), () => cachedSummary(candidate));
-    assert.equal(Object.keys(second?.clients ?? {}).length, 3);
+    assert.equal(Object.keys(second.summary?.clients ?? {}).length, 3);
+    assert.equal(second.complete, true);
+    assert.equal(rowOf(candidate, second.summary, 0, second.complete).incomplete, undefined);
   });
 
   await check('a call listed without a time is read again each time: its key could not change', async () => {
     const candidate = { roomId: 'room-4', callId: 'call-4' };
     OBJECTS['d.test/room-4/call-4/call-summary-sfu1.json'] = raw(2.2, ['d1']);
     const first = await withEnv(storage('d.test'), () => cachedSummary(candidate));
-    assert.equal(Object.keys(first?.clients ?? {}).length, 1);
+    assert.equal(Object.keys(first.summary?.clients ?? {}).length, 1);
     OBJECTS['d.test/room-4/call-4/call-summary-sfu2.json'] = raw(2.2, ['d2']);
     const second = await withEnv(storage('d.test'), () => cachedSummary(candidate));
-    assert.equal(Object.keys(second?.clients ?? {}).length, 2);
+    assert.equal(Object.keys(second.summary?.clients ?? {}).length, 2);
   });
 
   await check('the whole read: rows of one folder, with and without a summary', async () => {

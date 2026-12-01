@@ -21,6 +21,9 @@ const STATUS: Record<RecentCall['status'], string> = {
   'no-summary': 'no summary',
 };
 
+/** For a row whose summaries could not all be read (`RecentCall.incomplete`). */
+const INCOMPLETE = 'A summary of this call could not be read: people, quality and issues may be too low. Refresh to try again.';
+
 const minutes = (ms?: number): string => (ms === undefined ? '' : ms < 60_000 ? '<1 min' : `${Math.round(ms / 60_000)} min`);
 
 export function RecentCalls() {
@@ -91,7 +94,16 @@ export function RecentCalls() {
                       <Link href={`/${encodeURIComponent(call.roomId)}/${encodeURIComponent(call.callId)}`}>{call.roomId}</Link>
                     </td>
                     <td className={own.num}>
-                      {STATUS[call.status] ? <span className={own.status}>{STATUS[call.status]}</span> : minutes(call.durationInMs)}
+                      {STATUS[call.status] ? (
+                        <span className={own.status} title={call.incomplete ? INCOMPLETE : undefined}>
+                          {call.incomplete ? 'summary unreadable' : STATUS[call.status]}
+                        </span>
+                      ) : (
+                        <>
+                          {minutes(call.durationInMs)}
+                          {call.incomplete && <span className={own.status} title={INCOMPLETE}> incomplete</span>}
+                        </>
+                      )}
                     </td>
                     <td className={own.num}>{call.participants ?? ''}</td>
                     <td className={own.num}>{call.quality !== undefined ? `${call.quality.toFixed(1)}/5` : ''}</td>
