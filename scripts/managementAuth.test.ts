@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { isManagementMode, readAuthConfig, type ManagementSettings } from '../src/lib/auth/config.ts';
 import { gate } from '../src/lib/auth/gate.ts';
 import { guarded } from '../src/lib/auth/guard.ts';
-import { healthVerdict } from '../src/edumeet/health.ts';
+import { healthVerdict, probePrefix } from '../src/edumeet/health.ts';
 import {
   createManagementSessionToken,
   createSessionToken,
@@ -149,6 +149,15 @@ await check('health: the verdict only; storage asked for signed-in callers only'
   assert.equal(await healthVerdict([], true, false, down), 'ok');
   assert.equal(probes, 2);
   assert.equal(await healthVerdict(['S3_BUCKET is not set'], true, true, up), 'misconfigured');
+});
+
+await check('health: the storage check lists the folder of the caller\'s own site, not the bucket', () => {
+  assert.equal(probePrefix('', { sub: 'management:2', name: 'Ann', host: 'a.test' }), 'a.test/');
+  assert.equal(probePrefix('calls/', { sub: 'management:2', name: 'Ann', host: 'a.test' }), 'calls/a.test/');
+  // No session of a site: nothing to scope to.
+  assert.equal(probePrefix('calls/', null), undefined);
+  assert.equal(probePrefix('calls/', { sub: 'x', name: 'Operator' }), undefined);
+  assert.equal(probePrefix('', { sub: 'x', name: 'x', host: 'a.test/../b.test' }), undefined);
 });
 
 await check('isManagementMode follows AUTH_MODE, and AUTH_DISABLED wins', () => {

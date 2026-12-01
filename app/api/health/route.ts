@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { callerOf, mayRead } from '@/lib/auth/guard';
-import { healthVerdict } from '@/edumeet/health';
+import { healthVerdict, probePrefix } from '@/edumeet/health';
 import {
   announceStorageConfig,
   s3Client,
@@ -44,8 +44,8 @@ export const dynamic = 'force-dynamic';
  * not run for it, since it makes a storage call per request.
  *
  * With the eduMEET sign-in, a signed-in caller is a tenant admin or a room
- * owner, not an operator: the deep check runs for them, and they get only
- * `ok`, `misconfigured` or `unreachable`.
+ * owner, not an operator: the deep check runs for them, in the folder of
+ * their own site, and they get only `ok`, `misconfigured` or `unreachable`.
  *
  * A sign-in that is not configured is `misconfigured` as well: the dashboard
  * serves nothing in that state, and the healthcheck should say so.
@@ -74,8 +74,9 @@ export async function GET(request: Request) {
   // them that an empty list is an outage, not an empty bucket. So the deep
   // check runs for them, and they get its verdict, not its details.
   if (!mayRead(caller) || caller.config.mode === 'management') {
+    // In the folder of the caller's own site, like everything else they read.
     const status = await healthVerdict(problems, mayRead(caller), wantsDeep(request), () =>
-      s3Client().send(new ListObjectsV2Command({ Bucket: config.bucket, MaxKeys: 1 })),
+      s3Client().send(new ListObjectsV2Command({ Bucket: config.bucket, Prefix: probePrefix(config.prefix, caller.session), MaxKeys: 1 })),
     );
     return NextResponse.json({ status }, { status: status === 'ok' ? 200 : 503, headers: { 'Cache-Control': 'no-store' } });
   }
