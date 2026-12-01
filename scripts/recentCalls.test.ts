@@ -153,7 +153,7 @@ await check('a row says when a summary of its call could not be read, with figur
 
 console.log('\nagainst storage');
 
-/** ListObjectsV2 (with and without a delimiter) and GetObject, path style. */
+/** ListObjectsV2 (with and without a delimiter, 1000 keys a page) and GetObject, path style. */
 function fakeStorage(objects: Record<string, string>) {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://storage');
@@ -174,9 +174,12 @@ function fakeStorage(objects: Record<string, string>) {
     const folders = delimiter
       ? [...new Set(below.map((k) => k.slice(prefix.length)).filter((k) => k.includes('/')).map((k) => `${prefix}${k.split('/')[0]}/`))]
       : [];
-    const contents = delimiter ? below.filter((k) => !k.slice(prefix.length).includes('/')) : below;
+    const all = delimiter ? below.filter((k) => !k.slice(prefix.length).includes('/')) : below;
+    const from = Number(url.searchParams.get('continuation-token') ?? 0);
+    const contents = all.slice(from, from + 1000);
+    const more = from + 1000 < all.length;
     res.writeHead(200, { 'Content-Type': 'application/xml' });
-    res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name><Prefix>${prefix}</Prefix><KeyCount>${contents.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents
+    res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name><Prefix>${prefix}</Prefix><KeyCount>${contents.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${from + 1000}</NextContinuationToken>` : ''}${contents
       .map((k) => `<Contents><Key>${k}</Key><LastModified>2026-11-30T10:00:00.000Z</LastModified><Size>1</Size></Contents>`)
       .join('')}${folders.map((p) => `<CommonPrefixes><Prefix>${p}</Prefix></CommonPrefixes>`).join('')}</ListBucketResult>`);
   });
@@ -235,6 +238,15 @@ try {
     OBJECTS['d.test/room-4/call-4/call-summary-sfu2.json'] = raw(2.2, ['d2']);
     const second = await withEnv(storage('d.test'), () => cachedSummary(candidate));
     assert.equal(Object.keys(second.summary?.clients ?? {}).length, 2);
+  });
+
+  await check('a summary is found in a call folder with more files than one listing page holds', async () => {
+    // 1100 part files that sort before `call-summary-…`, as most client ids do.
+    for (let i = 0; i < 1100; i++) OBJECTS[`e.test/room-5/call-5/0a${String(i).padStart(4, '0')}~1796040000000.jsonl`] = '{}';
+    OBJECTS['e.test/room-5/call-5/call-summary-sfu1.json'] = raw(4.4, ['e1', 'e2']);
+    const got = await withEnv(storage('e.test'), () => cachedSummary({ roomId: 'room-5', callId: 'call-5', lastModified: 7 }));
+    assert.equal(got.summary?.scores?.median, 4.4);
+    assert.equal(got.complete, true);
   });
 
   await check('the whole read: rows of one folder, with and without a summary', async () => {

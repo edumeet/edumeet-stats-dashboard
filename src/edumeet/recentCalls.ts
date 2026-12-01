@@ -2,6 +2,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { FolderEntry, FolderListing } from '../lib/listing.ts';
 import { bucketName, listFolders, listObjects, s3Client, toStorageKey } from '../lib/s3.ts';
 import {
+  CALL_SUMMARY_PREFIX,
   isCallSummaryName,
   mergeCallSummaries,
   normalizeCallSummary,
@@ -133,8 +134,9 @@ export function rowOf(candidate: Candidate, summary: CallSummary | null, now: nu
  * them; `null` without any. `complete` is false when a part could not be read.
  */
 async function readCallSummary(roomId: string, callId: string): Promise<{ summary: CallSummary | null; complete: boolean }> {
-  const prefix = `${roomId}/${callId}/`;
-  const keys = (await listObjects(prefix))
+  // Asked for by their name, not picked out of the folder's listing: one page of
+  // that ends before the summaries in a call with many client files.
+  const keys = (await listObjects(`${roomId}/${callId}/${CALL_SUMMARY_PREFIX}`))
     .map((o) => o.key)
     .filter((key) => isCallSummaryName(key.split('/').at(-1) ?? ''))
     .sort();
