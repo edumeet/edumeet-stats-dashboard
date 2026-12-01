@@ -25,3 +25,18 @@ export async function healthVerdict(
     return 'unreachable';
   }
 }
+
+/**
+ * Where that storage check lists: the folder of the site the caller is signed
+ * in on, `<S3_PREFIX><host>/`, the one folder their other requests read
+ * (`src/edumeet/scope.ts`). One key of it at most, and none of it is passed
+ * on. A site without a folder yet lists as empty, which is an answer: `ok`.
+ *
+ * `undefined` without such a session: the check then lists the bucket as the
+ * operators' check does.
+ */
+export function probePrefix(basePrefix: string, session: object | null): string | undefined {
+  const host = session !== null && 'host' in session ? session.host : undefined;
+  if (typeof host !== 'string' || host === '' || host.includes('/')) return undefined;
+  return `${basePrefix}${host}/`;
+}
