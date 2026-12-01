@@ -51,7 +51,8 @@ export function currentRooms(): Map<string, number> | undefined {
  *
  * Allowed: `''` (the room list, filtered below), `<room>/` of an owned room,
  * and anything below `<room>/<call>/` of the one call `guarded()` checked.
- * Whole segments are compared: `room` never matches `room-2` or `roomx`.
+ * Whole segments are compared: `room` never matches `room-2` or `roomx`, and
+ * neither a room nor a call passes without the `/` that ends its name.
  */
 export function assertKeyInScope(key: string): void {
   const store = scope.getStore();
@@ -65,6 +66,8 @@ export function assertKeyInScope(key: string): void {
   if (!store.call || store.call.room !== room || store.call.call !== call) {
     throw new Error('storage key outside the call checked for this session');
   }
+  // `<room>/<call>` alone, as a prefix, would also match `<room>/<call>-2/…`.
+  if (rest.length === 0) throw new Error('storage key outside the folder of the call checked for this session');
 }
 
 /**

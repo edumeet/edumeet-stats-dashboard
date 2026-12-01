@@ -689,6 +689,20 @@ try {
     });
   });
 
+  await check('inside the call\'s folder, a listing by the start of a name is read: the summaries by theirs', async () => {
+    await withEnv(ENV, async () => {
+      const cookie = await cookieFor(OWNER);
+      // As the call-summary route asks once it lists the summaries by name.
+      const res = await peek(req('/api/room-1/new-call/call-summary', cookie), { key: 'room-1/new-call/call-summary' });
+      assert.equal(res.status, 200);
+      assert.deepEqual(((await res.json()) as Array<{ key: string }>).map((o) => o.key), ['room-1/new-call/call-summary-s1.json']);
+      // The folder's own name without its `/` is not inside it: as the start of
+      // a listing it is also the start of `new-call-2/`.
+      await assert.rejects(peek(req('/api/room-1/new-call/call-summary', cookie), { key: 'room-1/new-call' }), /outside the folder/);
+      await assert.rejects(peek(req('/api/room-1/new-call/call-summary', cookie), { key: 'room-1/new-call-2/' }), /outside the call/);
+    });
+  });
+
   await check('the owner\'s client file is redacted; the full view gets it as stored', async () => {
     await withEnv(ENV, async () => {
       const owner = await (await raw(req('/api/room-1/new-call/c1/raw', await cookieFor(OWNER)), { room: 'room-1', call: 'new-call', file: PART })).text();
