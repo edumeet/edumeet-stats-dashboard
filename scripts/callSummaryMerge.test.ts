@@ -12,6 +12,7 @@
 
 import assert from 'node:assert/strict';
 import {
+  callSummaryKeys,
   isCallSummaryName,
   mergeCallSummaries,
   normalizeCallSummary,
@@ -317,5 +318,42 @@ check('summaries and router samples are browsable, nothing else is', () => {
   assert.equal(browsable('nested/call-summary.json'), false);
   assert.equal(browsable('..'), false);
 });
+
+console.log('\nfinding the summaries of a call folder');
+
+/** As storage lists: the keys under a prefix in name order, one page of 1000. */
+function onePage(keys: string[]) {
+  const asked: string[] = [];
+  const list = async (prefix: string) => {
+    asked.push(prefix);
+    return keys.filter((key) => key.startsWith(prefix)).sort().slice(0, 1000).map((key) => ({ key }));
+  };
+  return { asked, list };
+}
+
+{
+  // 1100 parts of client files that sort before `call-summary`, as most client ids do.
+  const folder = 'room/call/';
+  const clientFiles = Array.from({ length: 1100 }, (_, i) => `${folder}0a${String(i).padStart(4, '0')}~1796040000000.jsonl`);
+  const storage = onePage([
+    ...clientFiles,
+    `${folder}call-summary-sfu-b.json`,
+    `${folder}call-summary-sfu-a.json`,
+    `${folder}call-summary.json`,
+    `${folder}call-summary-notes.txt`,
+    `${folder}call-summaryx.json`,
+    'room/call-2/call-summary.json',
+  ]);
+  // What picking them out of the folder's own listing finds: nothing.
+  const fromFolder = (await storage.list(folder)).filter(({ key }) => isCallSummaryName(key.split('/').at(-1) ?? ''));
+  const keys = await callSummaryKeys(folder, storage.list);
+  check('a call with more client files than one listing page holds still has its summaries', () => {
+    assert.equal(fromFolder.length, 0);
+    assert.deepEqual(keys, [`${folder}call-summary-sfu-a.json`, `${folder}call-summary-sfu-b.json`, `${folder}call-summary.json`]);
+  });
+  check('only the call\'s own folder is asked, by the start of the summaries\' name', () => {
+    assert.deepEqual(storage.asked.at(-1), 'room/call/call-summary');
+  });
+}
 
 console.log(`\n${passed} checks passed`);
