@@ -12,6 +12,7 @@ import { fetchRooms, listingNote } from '../api/client.ts';
 import { formatDateTime } from '../utils/formatting.ts';
 import { useTimezoneTick } from '../stores/index.ts';
 import styles from './HomePage.module.css';
+import { RecentCalls } from '../edumeet/RecentCalls.tsx';
 
 export function HomePage() {
   const router = useRouter();
@@ -153,7 +154,8 @@ export function HomePage() {
         )}
       </div>
 
-
+      {/* edumeet: the latest calls of all rooms (src/edumeet/RecentCalls.tsx). */}
+      <RecentCalls />
     </div>
   );
 }

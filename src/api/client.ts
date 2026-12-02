@@ -15,7 +15,7 @@ export const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || BASE_PATH;
  * Then the browser goes to the sign-in and comes back to where it was, instead
  * of the page showing an empty call as if there were no data.
  */
-async function apiFetch(path: string, signal?: AbortSignal): Promise<Response> {
+export async function apiFetch(path: string, signal?: AbortSignal): Promise<Response> {
   const res = await fetch(`${BASE_URL}${path}`, { signal });
   if (res.status === 401 && typeof window !== 'undefined') {
     // The sign-in takes the path as the app knows it, without the sub-path.

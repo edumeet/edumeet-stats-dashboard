@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { guarded } from '@/lib/auth/guard';
 import { ListingBusyError } from '@/lib/listing';
 import { announceStorageConfig, listFolders } from '@/lib/s3';
+import { recentCalls } from '@/edumeet/recentCalls';
 
 /**
  * Never prerendered.
@@ -17,6 +18,12 @@ export const dynamic = 'force-dynamic';
 export const GET = guarded(async (request: Request) => {
   announceStorageConfig();
   try {
+    // edumeet: `?recent` lists the latest calls of all rooms instead (src/edumeet/recentCalls.ts).
+    // A query, not a path of its own: every first path segment here is a room.
+    if (new URL(request.url).searchParams.has('recent')) {
+      return NextResponse.json({ success: true, ...(await recentCalls({ signal: request.signal })) });
+    }
+
     const { entries, truncated, activityPartial } = await listFolders('', request.signal);
     return NextResponse.json({ success: true, rooms: entries, truncated, activityPartial });
   } catch (err) {
