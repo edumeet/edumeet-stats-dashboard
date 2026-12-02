@@ -342,6 +342,25 @@ export function isCallSummaryName(name: string): boolean {
 }
 
 /**
+ * The summaries of one call folder (`<room>/<call>/`), in the order of their
+ * names, so the merge order is the same for every request.
+ *
+ * Listed by the start of their name, not picked out of the folder's listing. A
+ * listing answers with one page of 1000 keys in the order of the names, and
+ * most client ids sort before `call-summary`: in a call with many client files
+ * that page ends before the summaries, and the call looks as if it had none.
+ */
+export async function callSummaryKeys(
+	folder: string,
+	list: (prefix: string) => Promise<{ key: string }[]>,
+): Promise<string[]> {
+	return (await list(`${folder}${CALL_SUMMARY_PREFIX}`))
+		.map((o) => o.key)
+		.filter((key) => isCallSummaryName(key.split('/').at(-1) ?? ''))
+		.sort();
+}
+
+/**
  * The SFU id a summary object names, or `undefined` for the un-suffixed
  * `call-summary.json`.
  *

@@ -4,7 +4,7 @@ import { keySegments } from '@/lib/keys';
 import { s3Client, bucketName, listObjects, toStorageKey } from '@/lib/s3';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import {
-  isCallSummaryName,
+  callSummaryKeys,
   mergeCallSummaries,
   normalizeCallSummary,
   sfuIdFromSummaryName,
@@ -47,12 +47,9 @@ export const GET = guarded(async (
 
   let keys: string[];
   try {
-    keys = (await listObjects(prefix))
-      .map((o) => o.key)
-      .filter((key) => isCallSummaryName(key.split('/').at(-1) ?? ''))
-      // `call-summary.json` first, then per-SFU parts alphabetically, so the
-      // merge order — and therefore `sources` — is stable across requests.
-      .sort();
+    // In the order of their names, so the merge order — and therefore
+    // `sources` — is stable across requests.
+    keys = await callSummaryKeys(prefix, listObjects);
   } catch (err) {
     console.error('[api/call-summary] listing %s failed:', prefix, err);
     return NextResponse.json({ success: false, summary: null }, { status: 500 });
