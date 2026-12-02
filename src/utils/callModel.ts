@@ -22,7 +22,7 @@ export function buildCallSession(clientsRes: ClientsResponse): CallSession {
   if (callEnd <= callStart) callEnd = callStart + 60000;
 
   const _clientLabelMap = buildClientLabels(clientSessions);
-  return { clientSessions, callStart, callEnd, _clientLabelMap };
+  return { clientSessions, callStart, callEnd, _clientLabelMap, ...(clientsRes.truncated && { clientsCut: true }) };
 }
 
 function buildClientLabels(clientSessions: Map<string, ClientSession>): Map<string, string> {

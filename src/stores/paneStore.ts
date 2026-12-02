@@ -33,6 +33,15 @@ interface PaneState {
 
 import { PANE_COLORS } from '../constants.ts';
 
+/**
+ * A pane's download link may be a `blob:` URL it owns (several parts joined,
+ * src/utils/clientPaneLoader.ts): released when the pane goes or the link is
+ * replaced, or the joined file stays in memory until the page is left.
+ */
+function releaseUrl(url: string | null | undefined, keep?: string | null): void {
+  if (url && url !== keep && url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
 function freshEntityIndex(): EntityIndex {
   return {
     client: new Map(),
@@ -55,6 +64,7 @@ export const usePaneStore = create<PaneState>((set, get) => ({
         panes.set(key, { color, statsData, displayName, statsUrl });
       } else {
         const existing = panes.get(key)!;
+        if (statsUrl) releaseUrl(existing.statsUrl, statsUrl);
         panes.set(key, {
           ...existing,
           statsData,
@@ -68,6 +78,7 @@ export const usePaneStore = create<PaneState>((set, get) => ({
   removePane: (key) =>
     set((state) => {
       const panes = new Map(state.panes);
+      releaseUrl(panes.get(key)?.statsUrl);
       panes.delete(key);
       get().removePaneFromIndexes(key);
       return { panes };
@@ -94,9 +105,9 @@ export const usePaneStore = create<PaneState>((set, get) => ({
     }),
 
   clearAll: () =>
-    set({
-      panes: new Map(),
-      entityIndex: freshEntityIndex(),
+    set((state) => {
+      for (const pane of state.panes.values()) releaseUrl(pane.statsUrl);
+      return { panes: new Map(), entityIndex: freshEntityIndex() };
     }),
 
   registerEntity: (kind, id, ref) =>
