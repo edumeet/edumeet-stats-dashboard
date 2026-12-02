@@ -9,6 +9,7 @@
 import type { ClientSample } from '../schema/ClientSample.ts';
 import { fetchClientStats, fetchSignedUrl, resolveStreamUrl } from '../api/client.ts';
 import { usePaneStore } from '../stores/paneStore.ts';
+import { joinParts } from '../edumeet/clientParts.ts';
 
 export type DecompressFn = (jsonl: string) => Promise<ClientSample[]>;
 
@@ -29,9 +30,23 @@ export async function loadClientPane(
   if (signal?.aborted) return false;
   if (!statsRes.stats || statsRes.stats.length === 0) return false;
 
-  const statsRef = statsRes.stats[0];
-  const statsJsonl = await fetchSignedUrl(statsRef.signedUrl, signal);
-  if (signal?.aborted || !statsJsonl) return false;
+  // edumeet: a client can have several files, joined in the order given
+  // (src/edumeet/clientParts.ts), fetched a few at a time. One part missing
+  // does not lose the others.
+  const fetched: Array<string | null> = new Array(statsRes.stats.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < statsRes.stats.length && !signal?.aborted) {
+      const at = next++;
+      fetched[at] = await fetchSignedUrl(statsRes.stats[at].signedUrl, signal);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, statsRes.stats.length) }, worker));
+  if (signal?.aborted) return false;
+  const texts = fetched.filter((text): text is string => Boolean(text));
+  if (texts.length === 0) return false;
+  // Joined even when there is one: a file cut off in a line keeps its whole lines.
+  const statsJsonl = joinParts(texts);
 
   let statsData: ClientSample[] | null = null;
   try {
@@ -41,6 +56,13 @@ export async function loadClientPane(
   }
 
   if (signal?.aborted) return false;
-  usePaneStore.getState().addPane(clientId, statsData, resolveStreamUrl(statsRef.signedUrl));
+  // The download offers what is shown: one file, or the parts joined. A joined
+  // file is a `blob:` URL the pane owns and releases (src/stores/paneStore.ts),
+  // made only now that nothing can stop the pane from taking it.
+  const downloadUrl =
+    statsRes.stats.length === 1
+      ? resolveStreamUrl(statsRes.stats[0].signedUrl)
+      : URL.createObjectURL(new Blob([statsJsonl], { type: 'application/x-ndjson' }));
+  usePaneStore.getState().addPane(clientId, statsData, downloadUrl);
   return true;
 }
